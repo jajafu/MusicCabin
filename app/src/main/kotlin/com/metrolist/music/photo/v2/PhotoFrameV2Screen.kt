@@ -15,6 +15,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -74,6 +75,7 @@ import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.R
 import com.metrolist.music.listentogether.RoomRole
+import com.metrolist.music.photo.FrameBottomProgressOverlay
 import com.metrolist.music.photo.FrameOverlayContent
 import com.metrolist.music.photo.FramePlaybackCommand
 import com.metrolist.music.photo.FrameCoverFallback
@@ -87,6 +89,8 @@ import com.metrolist.music.photo.FrameSlideDisplay
 import com.metrolist.music.photo.MediaStorePhotoBrowser
 import com.metrolist.music.photo.PhotoFramePlayback
 import com.metrolist.music.photo.coilFrameOrientation
+import com.metrolist.music.photo.frameLyricsBottomClearance
+import com.metrolist.music.photo.rememberFrameProgressDurationMs
 import com.metrolist.music.ui.component.rememberFrameUiScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -120,7 +124,14 @@ fun PhotoFrameV2Screen(
     var showLyricsPicker by rememberSaveable { mutableStateOf(false) }
     val frameMetadata = LocalPlayerConnection.current?.mediaMetadata?.collectAsStateWithLifecycle()?.value
     val framePlayerConnection = LocalPlayerConnection.current
+    val progressDurationMs = rememberFrameProgressDurationMs()
+    var scrubPreviewMs by remember(frameMetadata?.id) { mutableStateOf<Long?>(null) }
     val pickerScope = rememberCoroutineScope()
+    LaunchedEffect(showControls, showSettings, showMediaBrowser, showLyricsPicker, foreground) {
+        if (!showControls || showSettings || showMediaBrowser || showLyricsPicker || !foreground) {
+            scrubPreviewMs = null
+        }
+    }
     val exit: () -> Unit = {
         if (!navController.popBackStack()) navController.navigate(Screens.Home.route) { launchSingleTop = true }
     }
@@ -302,10 +313,37 @@ fun PhotoFrameV2Screen(
             (source == FrameV2Source.DRIVE && (drive.busy || cloudSlides.loading) && cloudSlides.current == null)) {
             CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
         }
-        if (state.settings.showLyrics && !showSettings && !showMediaBrowser) {
-            FrameLyricsOverlay(textColor = Color.White, uiScale = uiScale, s2tEnabled = state.settings.s2tEnabled)
-        }
+        val overlayOverlaysHidden = !showSettings && !showMediaBrowser && !showLyricsPicker
         val controlsDuration = if (reducedMotion) 0 else 200
+        val lyricsBottomPadding by animateDpAsState(
+            targetValue = frameLyricsBottomClearance(
+                showControls = showControls,
+                hasProgress = progressDurationMs > 0L && overlayOverlaysHidden,
+                uiScale = uiScale,
+            ),
+            animationSpec = tween(controlsDuration),
+            label = "Frame v2 lyrics bottom clearance",
+        )
+        if (state.settings.showLyrics && !showSettings && !showMediaBrowser) {
+            FrameLyricsOverlay(
+                textColor = Color.White,
+                uiScale = uiScale,
+                s2tEnabled = state.settings.s2tEnabled,
+                extraBottomPadding = lyricsBottomPadding,
+                previewPositionMs = scrubPreviewMs,
+            )
+        }
+        if (overlayOverlaysHidden) {
+            FrameBottomProgressOverlay(
+                showControls = showControls,
+                active = foreground,
+                durationMs = progressDurationMs,
+                uiScale = uiScale,
+                reducedMotion = reducedMotion,
+                previewPositionMs = scrubPreviewMs,
+                onPreviewPositionChange = { scrubPreviewMs = it },
+            )
+        }
         val overlayTapInteraction = remember { MutableInteractionSource() }
         AnimatedVisibility(
             visible = showControls,

@@ -318,7 +318,8 @@ internal fun WordLevelLyrics(
     expressiveAccent: Color,
     isBackground: Boolean,
     focusedAlpha: Float,
-    alignment: TextAlign
+    alignment: TextAlign,
+    overridePositionMs: Long? = null,
 ) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
@@ -328,10 +329,11 @@ internal fun WordLevelLyrics(
         }
     }
     
-    var smoothPosition by remember { mutableLongStateOf(currentPositionState + lyricsOffset) }
+    var smoothPosition by remember { mutableLongStateOf((overridePositionMs ?: currentPositionState) + lyricsOffset) }
+    val isOverridingPosition = overridePositionMs != null
     
-    LaunchedEffect(isActiveLine) {
-        if (isActiveLine) {
+    LaunchedEffect(isActiveLine, isOverridingPosition) {
+        if (isActiveLine && !isOverridingPosition) {
             var lastPlayerPos = playerConnection.player.currentPosition
             var lastUpdateTime = System.currentTimeMillis()
             while (isActive) {
@@ -348,9 +350,15 @@ internal fun WordLevelLyrics(
             }
         }
     }
+
+    LaunchedEffect(overridePositionMs, lyricsOffset) {
+        if (overridePositionMs != null) {
+            smoothPosition = overridePositionMs + lyricsOffset
+        }
+    }
     
     LaunchedEffect(isActiveLine, currentPositionState) {
-        if (!isActiveLine) {
+        if (!isActiveLine && overridePositionMs == null) {
             smoothPosition = currentPositionState + lyricsOffset
         }
     }

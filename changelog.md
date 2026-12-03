@@ -4,6 +4,20 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.15
+
+### 中文
+
+- 相框 KTV（FOSS 相框 KTV、GMS 相框 KTV 2 與 Android TV 相框 KTV）畫面最下方新增播放進度條：控制列顯示時可拖動（或點按）跳轉至任意播放位置，控制列隱藏時則自動縮成極細純顯示進度線，不干擾照片與歌詞觀賞。
+- 拖動進度條或以 TV 遙控器調整進度時，底部 KTV 歌詞會即時同步預覽目標時間點的對應歌詞與逐字位置，方便快速拉回想重唱的段落；進度條展開時會自動將歌詞平滑上移避開重疊，並於一起聽訪客模式下維持只讀顯示。
+- TV 相框底部進度條支援遙控器焦點切換（方向鍵下進入進度條、左右鍵 5s／10s／20s 漸進快轉倒轉、OK 立即跳轉或短暫停手自動跳轉、返回取消預覽），並支援實體遙控器快轉／倒轉鍵與滑鼠／飛鼠拖曳；版本 code 341，無資料庫 schema 變更。
+
+### English
+
+- Added a bottom playback progress bar across all three Photo Frame KTV screens (FOSS Photo Frame KTV, GMS Photo Frame KTV 2, and Android TV Photo Frame KTV): displays an interactive seek bar with timestamps while controls are visible, and collapses to an ultra-thin read-only progress line when controls are hidden.
+- Scrubbing the progress bar live-previews the KTV lyrics (including word-level progress) at the target timestamp so singers can locate any chorus or verse before releasing; lyrics automatically lift smoothly above the bar to prevent overlap, and Listen Together guests remain read-only.
+- Added full Android TV remote support to the bottom seek bar (D-pad Down to focus, Left/Right with 5s/10s/20s hold acceleration, OK to jump immediately or short idle auto-commit, Back to cancel preview, plus physical Fast-Forward/Rewind media keys and mouse/pointer drag); version code 341, no database schema change.
+
 ## 13.8.14
 
 ### 中文

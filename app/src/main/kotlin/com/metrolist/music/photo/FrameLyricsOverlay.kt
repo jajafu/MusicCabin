@@ -114,6 +114,7 @@ fun BoxScope.FrameLyricsOverlay(
     s2tEnabled: Boolean = false,
     extraHorizontalPadding: androidx.compose.ui.unit.Dp = 0.dp,
     extraBottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    previewPositionMs: Long? = null,
 ) {
     val connection = LocalPlayerConnection.current ?: return
     val context = LocalContext.current
@@ -240,7 +241,12 @@ fun BoxScope.FrameLyricsOverlay(
         }
         val offset = (song?.song?.lyricsOffset ?: 0).toLong()
         while (isActive) {
-            val position = runCatching { connection.player.currentPosition }.getOrNull()
+            val castHandler = connection.service.castConnectionHandler
+            val position = if (castHandler?.isCasting?.value == true) {
+                castHandler.castPosition.value
+            } else {
+                runCatching { connection.player.currentPosition }.getOrNull()
+            }
             if (position != null) {
                 positionMs = position
                 lineIndex = LyricsUtils.findCurrentLineIndex(lines, position + offset)
@@ -249,14 +255,20 @@ fun BoxScope.FrameLyricsOverlay(
         }
     }
 
-    val entry = lines.getOrNull(lineIndex) ?: return
-    if (entry.text.isBlank()) return
     val lyricsOffset = (song?.song?.lyricsOffset ?: 0).toLong()
+    val effectivePositionMs = previewPositionMs ?: positionMs
+    val effectiveLineIndex = if (previewPositionMs != null && lines.isNotEmpty()) {
+        LyricsUtils.findCurrentLineIndex(lines, previewPositionMs + lyricsOffset)
+    } else {
+        lineIndex
+    }
+    val entry = lines.getOrNull(effectiveLineIndex) ?: return
+    if (entry.text.isBlank()) return
     val window = FrameLyricsWindow(
-        lineIndex = lineIndex,
-        previousEntry = lines.getOrNull(lineIndex - 1),
+        lineIndex = effectiveLineIndex,
+        previousEntry = lines.getOrNull(effectiveLineIndex - 1),
         currentEntry = entry,
-        nextEntry = lines.getOrNull(lineIndex + 1),
+        nextEntry = lines.getOrNull(effectiveLineIndex + 1),
     )
     // 1x is the stock Material titleLarge size on a phone; grow it with the screen
     // short edge and allow slight shrinking on 1x phones so long lines don't clip abruptly.
@@ -308,8 +320,9 @@ fun BoxScope.FrameLyricsOverlay(
         AnimatedContent(
             targetState = window,
             transitionSpec = {
-                if (reducedMotion) {
-                    fadeIn(tween(0)) togetherWith fadeOut(tween(0)) using SizeTransform(clip = false)
+                if (reducedMotion || previewPositionMs != null) {
+                    val duration = if (reducedMotion) 0 else FRAME_LYRICS_SCRUB_FADE_MS
+                    fadeIn(tween(duration)) togetherWith fadeOut(tween(duration)) using SizeTransform(clip = false)
                 } else {
                     val movingUp = targetState.lineIndex >= initialState.lineIndex
                     if (movingUp) {
@@ -357,7 +370,8 @@ fun BoxScope.FrameLyricsOverlay(
                 FrameKtvCurrentLine(
                     entry = lyricWindow.currentEntry,
                     lineEndMs = lyricWindow.nextEntry?.time,
-                    positionProvider = { positionMs },
+                    positionProvider = { effectivePositionMs },
+                    overridePositionMs = previewPositionMs,
                     lyricsOffset = lyricsOffset,
                     textColor = textColor,
                     maxFontSize = maxFontSize,
@@ -405,6 +419,7 @@ private data class FrameLyricsWindow(
 
 private const val FRAME_LYRICS_POLL_MS = 100L
 private const val FRAME_LYRICS_FADE_MS = 180
+private const val FRAME_LYRICS_SCRUB_FADE_MS = 60
 private const val FRAME_LYRICS_SLIDE_MS = 500
 private const val FRAME_LYRICS_FETCH_DELAY_MS = 500L
 private const val FRAME_KTV_FALLBACK_MS = 3000L
@@ -419,6 +434,7 @@ private fun FrameKtvCurrentLine(
     entry: LyricsEntry?,
     lineEndMs: Long?,
     positionProvider: () -> Long,
+    overridePositionMs: Long?,
     lyricsOffset: Long,
     textColor: Color,
     maxFontSize: androidx.compose.ui.unit.TextUnit,
@@ -450,5 +466,6 @@ private fun FrameKtvCurrentLine(
         isBackground = item.isBackground,
         focusedAlpha = textColor.alpha * FRAME_KTV_UNSUNG_ALPHA,
         alignment = textAlign,
+        overridePositionMs = overridePositionMs,
     )
 }

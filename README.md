@@ -17,6 +17,7 @@ What this fork adds on top of Metrolist. Full version history lives in [`changel
   - Show lyrics toggle and Simplified-to-Traditional lyrics toggle.
   - Vocal reduction toggle: reduces centre-panned vocals for easier sing-along via an in-frame Original / Accompaniment quick toggle or the frame settings panel, turning off automatically when leaving the frame or clearing the app task (available in photo frame KTV, KTV 2, and the TV frame; local stereo playback only).
   - Lyrics at the bottom of the screen show the previous, current and next line together, sliding with the playback direction and sweeping word by word.
+  - Bottom playback progress bar across Photo frame KTV, KTV 2, and TV frame: expands into an interactive seek bar with live lyrics preview while controls are visible (supporting touch drag, mouse drag, and TV D-pad / media keys), and collapses to an ultra-thin read-only line when controls are hidden.
   - One-tap lyrics-source switch in the control row.
   - Lyrics-offset −/+ buttons in the control row, 50 ms per tap.
   - Mobile word-timing lyrics editor: edit per-word timestamps, generate a timing skeleton for line-synced lyrics, and save the result as manual lyrics.

@@ -8,6 +8,7 @@ import android.view.KeyEvent as AndroidKeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -104,6 +105,10 @@ import com.metrolist.music.photo.FramePlaybackState
 import com.metrolist.music.photo.FramePlaybackSession
 import com.metrolist.music.photo.MediaStorePhotoBrowser
 import com.metrolist.music.photo.PhotoFramePlayback
+import com.metrolist.music.photo.TvFrameBottomProgressOverlay
+import com.metrolist.music.photo.TvFrameSeekRequest
+import com.metrolist.music.photo.frameLyricsBottomClearance
+import com.metrolist.music.photo.rememberFrameProgressDurationMs
 import com.metrolist.music.playback.audio.VocalReductionController
 import com.metrolist.music.ui.component.AutoResizeText
 import com.metrolist.music.ui.component.FontSizeRange
@@ -129,16 +134,44 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
     var showLyricsPicker by rememberSaveable { mutableStateOf(false) }
     val frameMetadata = LocalPlayerConnection.current?.mediaMetadata?.collectAsStateWithLifecycle()?.value
     val framePlayerConnection = LocalPlayerConnection.current
+    val progressDurationMs = rememberFrameProgressDurationMs()
+    val hasProgress = progressDurationMs > 0L
+    var scrubPreviewMs by remember(frameMetadata?.id) { mutableStateOf<Long?>(null) }
     val pickerScope = rememberCoroutineScope()
     val frameFocus = remember { FocusRequester() }
+    val topControlsFocus = remember { FocusRequester() }
+    val progressFocus = remember { FocusRequester() }
+    var pendingProgressFocus by remember { mutableStateOf(false) }
+    var progressFocused by remember { mutableStateOf(false) }
+    var externalSeekId by remember { mutableStateOf(0) }
+    var externalSeekRequest by remember { mutableStateOf<TvFrameSeekRequest?>(null) }
     var revealKeyCode by remember { mutableStateOf<Int?>(null) }
-    BackHandler(enabled = !showSettings && !showMediaBrowser) {
-        if (showControls) onExit() else showControls = true
+    val role = LocalListenTogetherManager.current?.role?.collectAsStateWithLifecycle()?.value
+    val canSeekMediaKey = hasProgress && role != RoomRole.GUEST
+    BackHandler(enabled = !showSettings && !showMediaBrowser && !showLyricsPicker) {
+        when {
+            scrubPreviewMs != null -> scrubPreviewMs = null
+            showControls -> onExit()
+            else -> showControls = true
+        }
+    }
+    LaunchedEffect(showControls, showSettings, showMediaBrowser, showLyricsPicker, foreground) {
+        if (!showControls || showSettings || showMediaBrowser || showLyricsPicker || !foreground) {
+            scrubPreviewMs = null
+            progressFocused = false
+        }
     }
     LaunchedEffect(showControls) {
         if (!showControls) {
             withFrameNanos { }
             frameFocus.requestFocus()
+        }
+    }
+    LaunchedEffect(showControls, pendingProgressFocus, hasProgress) {
+        if (showControls && pendingProgressFocus && hasProgress) {
+            withFrameNanos { }
+            runCatching { progressFocus.requestFocus() }
+            pendingProgressFocus = false
         }
     }
 
@@ -196,6 +229,23 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
                 } else if (event.type == KeyEventType.KeyDown && keyCode == AndroidKeyEvent.KEYCODE_MENU) {
                     revealKeyCode = keyCode
                     showControls = !showControls
+                    true
+                } else if (
+                    !showSettings && !showMediaBrowser && !showLyricsPicker && !progressFocused &&
+                    canSeekMediaKey &&
+                    (keyCode == AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD || keyCode == AndroidKeyEvent.KEYCODE_MEDIA_REWIND)
+                ) {
+                    if (event.type == KeyEventType.KeyDown) {
+                        if (!showControls) showControls = true
+                        pendingProgressFocus = true
+                        val direction = if (keyCode == AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD) 1 else -1
+                        externalSeekId++
+                        externalSeekRequest = TvFrameSeekRequest(
+                            id = externalSeekId,
+                            direction = direction,
+                            repeatCount = event.nativeKeyEvent.repeatCount,
+                        )
+                    }
                     true
                 } else if (!showControls && event.type == KeyEventType.KeyDown && isFrameRevealKey(keyCode)) {
                     revealKeyCode = keyCode
@@ -304,12 +354,39 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
                 FrameSlideDisplay(incoming, isLandscape, scale, Modifier.graphicsLayer { alpha = fade.value })
             }
         }
+        val overlayOverlaysHidden = !showSettings && !showMediaBrowser && !showLyricsPicker
+        val lyricsBottomPadding by animateDpAsState(
+            targetValue = frameLyricsBottomClearance(
+                showControls = showControls,
+                hasProgress = hasProgress && overlayOverlaysHidden,
+                uiScale = uiScale,
+                baseBottomPadding = TV_OVERSCAN_VERTICAL / 2,
+                tvMode = true,
+            ),
+            animationSpec = tween(200),
+            label = "TV frame lyrics bottom clearance",
+        )
         if (state.settings.showLyrics && !showSettings && !showMediaBrowser) {
             FrameLyricsOverlay(
                 uiScale = uiScale,
                 s2tEnabled = state.settings.s2tEnabled,
                 extraHorizontalPadding = TV_OVERSCAN_HORIZONTAL / 2,
-                extraBottomPadding = TV_OVERSCAN_VERTICAL / 2,
+                extraBottomPadding = lyricsBottomPadding,
+                previewPositionMs = scrubPreviewMs,
+            )
+        }
+        if (overlayOverlaysHidden) {
+            TvFrameBottomProgressOverlay(
+                showControls = showControls,
+                active = foreground,
+                durationMs = progressDurationMs,
+                uiScale = uiScale,
+                progressFocus = progressFocus,
+                topControlsFocus = topControlsFocus,
+                externalSeekRequest = externalSeekRequest,
+                previewPositionMs = scrubPreviewMs,
+                onPreviewPositionChange = { scrubPreviewMs = it },
+                onFocusedChange = { progressFocused = it },
             )
         }
         if (showControls) {
@@ -332,6 +409,9 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
                     showSongInfo = state.settings.showSongInfo,
                     showLyrics = state.settings.showLyrics,
                     canNavigatePhotos = uris.size > 1,
+                    primaryFocusRequester = topControlsFocus,
+                    suppressAutoFocus = pendingProgressFocus || progressFocused,
+                    hideFocusedLabel = progressFocused,
                     onSettings = { showSettings = true },
                     onPreviousPhoto = { session.request(FramePlaybackCommand.PREVIOUS) },
                     onNextPhoto = { session.request(FramePlaybackCommand.NEXT) },
@@ -423,6 +503,9 @@ private fun FrameOverlayContent(
     showSongInfo: Boolean,
     showLyrics: Boolean,
     canNavigatePhotos: Boolean,
+    primaryFocusRequester: FocusRequester,
+    suppressAutoFocus: Boolean,
+    hideFocusedLabel: Boolean,
     onSettings: () -> Unit,
     onPreviousPhoto: () -> Unit,
     onNextPhoto: () -> Unit,
@@ -557,7 +640,8 @@ private fun FrameOverlayContent(
                 stringResource(if (isPlaying) R.string.photo_frame_pause else R.string.photo_frame_play),
                 uiScale,
                 enabled = canControl,
-                autoFocus = canControl,
+                autoFocus = canControl && !suppressAutoFocus,
+                focusRequester = if (canControl) primaryFocusRequester else null,
                 onFocused = { focusedLabel = it },
             ) { connection?.togglePlayPause() }
             FrameIcon(R.drawable.skip_next, stringResource(R.string.photo_frame_next), uiScale, enabled = canControl && canNext, onFocused = { focusedLabel = it }) { connection?.seekToNext() }
@@ -586,10 +670,18 @@ private fun FrameOverlayContent(
                 },
             )
             // Photo selection lives in the in-frame settings dialog; no shortcut here.
-            FrameIcon(R.drawable.settings, stringResource(R.string.photo_frame_settings), uiScale, autoFocus = !canControl, onFocused = { focusedLabel = it }, onClick = onSettings)
+            FrameIcon(
+                R.drawable.settings,
+                stringResource(R.string.photo_frame_settings),
+                uiScale,
+                autoFocus = !canControl && !suppressAutoFocus,
+                focusRequester = if (!canControl) primaryFocusRequester else null,
+                onFocused = { focusedLabel = it },
+                onClick = onSettings,
+            )
             FrameIcon(R.drawable.fullscreen, hideControlsLabel, uiScale, onFocused = { focusedLabel = it }, onClick = onHideControls)
         }
-        val statusPill = (if (showVocalFeedback) vocalFeedbackText else null) ?: offsetLabel ?: focusedLabel
+        val statusPill = (if (showVocalFeedback) vocalFeedbackText else null) ?: offsetLabel ?: focusedLabel.takeUnless { hideFocusedLabel }
         if (!statusPill.isNullOrBlank()) {
             androidx.compose.material3.Surface(
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
@@ -614,10 +706,11 @@ private fun FrameIcon(
     enabled: Boolean = true,
     active: Boolean = false,
     autoFocus: Boolean = false,
+    focusRequester: FocusRequester? = null,
     onFocused: (String) -> Unit,
     onClick: () -> Unit,
 ) {
-    val requester = remember { FocusRequester() }
+    val requester = focusRequester ?: remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(focused, label) {
         if (focused) onFocused(label)
@@ -632,7 +725,7 @@ private fun FrameIcon(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.size(FRAME_ICON_BUTTON_BASELINE_DP.dp * uiScale)
-            .then(if (autoFocus) Modifier.focusRequester(requester) else Modifier)
+            .then(if (autoFocus || focusRequester != null) Modifier.focusRequester(requester) else Modifier)
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused(label)

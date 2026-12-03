@@ -1582,4 +1582,12 @@
     <string name="voice_result_no_queue_hint_zh_tw" translatable="false">沒有可繼續的歌曲，請先點一首歌</string>
     <string name="voice_result_error">Something went wrong</string>
     <string name="voice_result_error_zh_tw" translatable="false">執行失敗</string>
+
+    <!-- Photo frame KTV bottom progress bar -->
+    <string name="photo_frame_seek_bar">Playback progress</string>
+    <string name="photo_frame_seek_bar_zh_tw" translatable="false">播放進度條</string>
+    <string name="tv_frame_seek_hint" translatable="false">Left / Right to seek · OK to jump</string>
+    <string name="tv_frame_seek_hint_zh_tw" translatable="false">按左右鍵調整進度 · OK 跳轉</string>
+    <string name="tv_frame_seek_guest_hint" translatable="false">Playback progress (controlled by host)</string>
+    <string name="tv_frame_seek_guest_hint_zh_tw" translatable="false">播放進度（由房主控制）</string>
 </resources>
