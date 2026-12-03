@@ -165,8 +165,11 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
     DisposableEffect(Unit) {
         onDispose {
             // The TV frame's view model is activity-scoped, so onCleared does not
-            // fire on page switch: end the vocal reduction session here instead.
-            VocalReductionController.endSession()
+            // fire on page switch: end the vocal reduction session here instead,
+            // except during activity recreation for configuration changes.
+            if (context.findActivity()?.isChangingConfigurations != true) {
+                VocalReductionController.endSession()
+            }
             viewModel.stopReceiver()
         }
     }
@@ -292,8 +295,9 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
         // No photo to show (nothing imported or every photo unreadable):
         // fall back to the current song's cover instead of a black screen.
         val showCoverFallback = uris.isEmpty() || slides.exhausted
-        val toggleLabel = stringResource(R.string.photo_frame_toggle_controls)
-        Box(Modifier.fillMaxSize().clickable(onClickLabel = toggleLabel) { showControls = !showControls }) {
+        // TV remote toggles/reveals controls via key events on the root container;
+        // keeping the background non-clickable prevents D-pad Down from moving focus invisibly off the HUD.
+        Box(Modifier.fillMaxSize()) {
             if (showCoverFallback) FrameCoverFallback(frameMetadata?.thumbnailUrl, scale)
             FrameSlideDisplay(slides.current, isLandscape, scale)
             slides.incoming?.let { incoming ->
@@ -301,13 +305,24 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
             }
         }
         if (state.settings.showLyrics && !showSettings && !showMediaBrowser) {
-            FrameLyricsOverlay(uiScale = uiScale, s2tEnabled = state.settings.s2tEnabled)
+            FrameLyricsOverlay(
+                uiScale = uiScale,
+                s2tEnabled = state.settings.s2tEnabled,
+                extraHorizontalPadding = TV_OVERSCAN_HORIZONTAL / 2,
+                extraBottomPadding = TV_OVERSCAN_VERTICAL / 2,
+            )
         }
         if (showControls) {
             Column(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.8f), Color.Black.copy(alpha = 0.55f), Color.Transparent)))
-                    .windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(start = 4.dp * uiScale, end = 4.dp * uiScale, top = 4.dp * uiScale, bottom = 0.dp),
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.84f), Color.Black.copy(alpha = 0.6f), Color.Transparent)))
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = TV_OVERSCAN_HORIZONTAL,
+                        end = TV_OVERSCAN_HORIZONTAL,
+                        top = TV_OVERSCAN_VERTICAL,
+                        bottom = 14.dp * uiScale,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
             ) {
                 FrameOverlayContent(
@@ -422,6 +437,9 @@ private fun FrameOverlayContent(
     val canPrevious = connection?.canSkipPrevious?.collectAsStateWithLifecycle()?.value == true
     val canNext = connection?.canSkipNext?.collectAsStateWithLifecycle()?.value == true
     val isPlaying = connection?.isEffectivelyPlaying?.collectAsStateWithLifecycle()?.value == true
+    val isCasting = connection?.service?.castConnectionHandler?.isCasting?.collectAsStateWithLifecycle()?.value == true
+    val vocalReduction by VocalReductionController.enabled.collectAsStateWithLifecycle()
+    val isMonoInput by VocalReductionController.monoInput.collectAsStateWithLifecycle()
     val role = LocalListenTogetherManager.current?.role?.collectAsStateWithLifecycle()?.value
     val ready = connection?.service?.isPlayerReady?.collectAsStateWithLifecycle()?.value == true
     val canControl = ready && metadata != null && role != RoomRole.GUEST
@@ -429,8 +447,36 @@ private fun FrameOverlayContent(
     // to ±3000ms. Atomic DB update so rapid taps never lose increments.
     val currentSong = connection?.currentSong?.collectAsStateWithLifecycle()?.value
     val frameScope = rememberCoroutineScope()
+    var focusedLabel by remember { mutableStateOf<String?>(null) }
+    var offsetPreviewMs by remember(metadata?.id) { mutableStateOf(currentSong?.song?.lyricsOffset ?: 0) }
+    var offsetFeedbackTick by remember(metadata?.id) { mutableStateOf(0) }
+    var showOffsetFeedback by remember(metadata?.id) { mutableStateOf(false) }
+    var vocalFeedbackTick by remember { mutableStateOf(0) }
+    var vocalFeedbackText by remember { mutableStateOf<String?>(null) }
+    var showVocalFeedback by remember { mutableStateOf(false) }
+    LaunchedEffect(currentSong?.song?.lyricsOffset) {
+        currentSong?.song?.lyricsOffset?.let { offsetPreviewMs = it }
+    }
+    LaunchedEffect(offsetFeedbackTick) {
+        if (offsetFeedbackTick > 0) {
+            showVocalFeedback = false
+            showOffsetFeedback = true
+            delay(2_000L)
+            showOffsetFeedback = false
+        }
+    }
+    LaunchedEffect(vocalFeedbackTick) {
+        if (vocalFeedbackTick > 0) {
+            showOffsetFeedback = false
+            showVocalFeedback = true
+            delay(2_000L)
+            showVocalFeedback = false
+        }
+    }
     fun adjustLyricsOffset(deltaMs: Int) {
         val songId = currentSong?.song?.id ?: return
+        offsetPreviewMs = (offsetPreviewMs + deltaMs).coerceIn(-3000, 3000)
+        offsetFeedbackTick++
         frameScope.launch(Dispatchers.IO) {
             runCatching {
                 connection?.database?.query {
@@ -448,6 +494,19 @@ private fun FrameOverlayContent(
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeight = TextUnit.Unspecified,
     )
+    val hideControlsLabel = tvLocalizedString(R.string.tv_frame_hide_controls, R.string.tv_frame_hide_controls_zh_tw)
+    val vocalOriginalLabel = tvLocalizedString(R.string.photo_frame_vocal_original, R.string.photo_frame_vocal_original_zh_tw)
+    val vocalAccompanimentLabel = tvLocalizedString(R.string.photo_frame_vocal_accompaniment, R.string.photo_frame_vocal_accompaniment_zh_tw)
+    val vocalMonoHint = tvLocalizedString(R.string.photo_frame_vocal_reduction_mono_hint, R.string.photo_frame_vocal_reduction_mono_hint_zh_tw)
+    val vocalToggleLabel = when {
+        isCasting -> tvLocalizedString(R.string.photo_frame_vocal_reduction_cast_hint, R.string.photo_frame_vocal_reduction_cast_hint_zh_tw)
+        vocalReduction -> tvLocalizedString(R.string.photo_frame_vocal_switch_to_original, R.string.photo_frame_vocal_switch_to_original_zh_tw)
+        else -> tvLocalizedString(R.string.photo_frame_vocal_switch_to_accompaniment, R.string.photo_frame_vocal_switch_to_accompaniment_zh_tw)
+    }
+    val offsetLabel = if (showOffsetFeedback) {
+        val signed = if (offsetPreviewMs > 0) "+$offsetPreviewMs" else "$offsetPreviewMs"
+        tvLocalizedString(R.string.frame_lyrics_offset_status, R.string.frame_lyrics_offset_status_zh_tw, signed)
+    } else null
     Column(verticalArrangement = Arrangement.spacedBy(FRAME_ROW_SPACING_DP.dp * uiScale)) {
         // Single-line info row: clock, title and artist share one visual center.
         // Row (instead of FlowRow) vertically centers the mixed text sizes;
@@ -492,46 +551,106 @@ private fun FrameOverlayContent(
             horizontalArrangement = Arrangement.spacedBy(FRAME_ICON_SPACING_DP.dp * uiScale),
             verticalArrangement = Arrangement.spacedBy(FRAME_ROW_SPACING_DP.dp * uiScale),
         ) {
-            FrameIcon(R.drawable.skip_previous, R.string.photo_frame_previous, uiScale, enabled = canControl && canPrevious) { connection?.seekToPrevious() }
+            FrameIcon(R.drawable.skip_previous, stringResource(R.string.photo_frame_previous), uiScale, enabled = canControl && canPrevious, onFocused = { focusedLabel = it }) { connection?.seekToPrevious() }
             FrameIcon(
                 if (isPlaying) R.drawable.pause else R.drawable.play,
-                if (isPlaying) R.string.photo_frame_pause else R.string.photo_frame_play,
+                stringResource(if (isPlaying) R.string.photo_frame_pause else R.string.photo_frame_play),
                 uiScale,
                 enabled = canControl,
-                autoFocus = true,
+                autoFocus = canControl,
+                onFocused = { focusedLabel = it },
             ) { connection?.togglePlayPause() }
-            FrameIcon(R.drawable.skip_next, R.string.photo_frame_next, uiScale, enabled = canControl && canNext) { connection?.seekToNext() }
-            FrameIcon(R.drawable.arrow_back, R.string.photo_frame_previous_photo, uiScale, enabled = canNavigatePhotos, onClick = onPreviousPhoto)
-            FrameIcon(R.drawable.arrow_forward, R.string.photo_frame_next_photo, uiScale, enabled = canNavigatePhotos, onClick = onNextPhoto)
+            FrameIcon(R.drawable.skip_next, stringResource(R.string.photo_frame_next), uiScale, enabled = canControl && canNext, onFocused = { focusedLabel = it }) { connection?.seekToNext() }
+            FrameIcon(R.drawable.arrow_back, stringResource(R.string.photo_frame_previous_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onPreviousPhoto)
+            FrameIcon(R.drawable.arrow_forward, stringResource(R.string.photo_frame_next_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onNextPhoto)
             if (showLyrics) {
-                FrameIcon(R.drawable.lyrics, R.string.switch_lyrics_source, uiScale, enabled = canControl, onClick = onSwitchLyrics)
-                FrameIcon(R.drawable.remove, R.string.lyrics_offset_decrease, uiScale, enabled = canAdjustOffset, onClick = { adjustLyricsOffset(-50) })
-                FrameIcon(R.drawable.add, R.string.lyrics_offset_increase, uiScale, enabled = canAdjustOffset, onClick = { adjustLyricsOffset(50) })
+                FrameIcon(R.drawable.lyrics, stringResource(R.string.switch_lyrics_source), uiScale, enabled = canControl, onFocused = { focusedLabel = it }, onClick = onSwitchLyrics)
+                FrameIcon(R.drawable.remove, stringResource(R.string.lyrics_offset_decrease), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(-50) })
+                FrameIcon(R.drawable.add, stringResource(R.string.lyrics_offset_increase), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(50) })
             }
+            FrameIcon(
+                icon = if (vocalReduction) R.drawable.mic_off else R.drawable.mic,
+                label = vocalToggleLabel,
+                uiScale = uiScale,
+                enabled = !isCasting,
+                active = vocalReduction && !isCasting,
+                onFocused = { focusedLabel = it },
+                onClick = {
+                    val next = VocalReductionController.toggle()
+                    vocalFeedbackText = when {
+                        next && isMonoInput -> vocalMonoHint
+                        next -> vocalAccompanimentLabel
+                        else -> vocalOriginalLabel
+                    }
+                    vocalFeedbackTick++
+                },
+            )
             // Photo selection lives in the in-frame settings dialog; no shortcut here.
-            FrameIcon(R.drawable.settings, R.string.photo_frame_settings, uiScale, onClick = onSettings)
-            FrameIcon(R.drawable.fullscreen, R.string.tv_frame_hide_controls, uiScale, onClick = onHideControls)
+            FrameIcon(R.drawable.settings, stringResource(R.string.photo_frame_settings), uiScale, autoFocus = !canControl, onFocused = { focusedLabel = it }, onClick = onSettings)
+            FrameIcon(R.drawable.fullscreen, hideControlsLabel, uiScale, onFocused = { focusedLabel = it }, onClick = onHideControls)
+        }
+        val statusPill = (if (showVocalFeedback) vocalFeedbackText else null) ?: offsetLabel ?: focusedLabel
+        if (!statusPill.isNullOrBlank()) {
+            androidx.compose.material3.Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
+                color = Color.Black.copy(alpha = 0.72f),
+            ) {
+                Text(
+                    text = statusPill,
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun FrameIcon(icon: Int, label: Int, uiScale: Float, enabled: Boolean = true, autoFocus: Boolean = false, onClick: () -> Unit) {
+private fun FrameIcon(
+    icon: Int,
+    label: String,
+    uiScale: Float,
+    enabled: Boolean = true,
+    active: Boolean = false,
+    autoFocus: Boolean = false,
+    onFocused: (String) -> Unit,
+    onClick: () -> Unit,
+) {
     val requester = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
-    LaunchedEffect(autoFocus) { if (autoFocus) requester.requestFocus() }
+    LaunchedEffect(focused, label) {
+        if (focused) onFocused(label)
+    }
+    LaunchedEffect(autoFocus, enabled) {
+        if (autoFocus && enabled) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { requester.requestFocus() }
+        }
+    }
     IconButton(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.size(FRAME_ICON_BUTTON_BASELINE_DP.dp * uiScale)
             .then(if (autoFocus) Modifier.focusRequester(requester) else Modifier)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused(label)
+            }
             .then(if (focused) Modifier.border(3.dp, Color.White, androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) else Modifier),
-        colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White.copy(alpha = 0.7f), disabledContentColor = Color.White.copy(alpha = 0.38f)),
+        colors = IconButtonDefaults.iconButtonColors(
+            containerColor = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f) else Color.Transparent,
+            contentColor = when {
+                active -> MaterialTheme.colorScheme.primary
+                focused -> Color.White
+                else -> Color.White.copy(alpha = 0.85f)
+            },
+            disabledContentColor = Color.White.copy(alpha = 0.38f),
+        ),
     ) {
         Icon(
             painterResource(icon),
-            stringResource(label),
+            label,
             Modifier.size(FRAME_ICON_BASELINE_DP.dp * uiScale)
                 .offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp),
         )
@@ -576,4 +695,10 @@ private fun FrameImmersiveMode(active: Boolean) {
             if (navigationVisible) controller.show(WindowInsetsCompat.Type.navigationBars()) else controller.hide(WindowInsetsCompat.Type.navigationBars())
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

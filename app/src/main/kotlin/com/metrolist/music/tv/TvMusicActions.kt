@@ -257,6 +257,11 @@ internal fun TvOnlineSongRow(
 ) {
     val dbSong by database.song(song.id).collectAsStateWithLifecycle(initialValue = null)
     val liked = dbSong?.song?.liked == true
+    val likeLabel = tvLocalizedString(
+        if (liked) R.string.tv_unlike_song else R.string.tv_like_song,
+        if (liked) R.string.tv_unlike_song_zh_tw else R.string.tv_like_song_zh_tw,
+    )
+    val removeLabel = tvLocalizedString(R.string.tv_remove_song, R.string.tv_remove_song_zh_tw)
     TvSongRow(
         title = song.title,
         artists = song.artists.joinToString { it.name },
@@ -266,7 +271,7 @@ internal fun TvOnlineSongRow(
     ) {
         TvRowIconButton(
             icon = if (liked) R.drawable.favorite else R.drawable.favorite_border,
-            description = null,
+            description = likeLabel,
             active = liked,
         ) {
             tvToggleSongLike(scope, database, syncUtils, song)
@@ -275,7 +280,7 @@ internal fun TvOnlineSongRow(
             onAddToPlaylist()
         }
         if (onRemove != null) {
-            TvRowIconButton(icon = R.drawable.remove, description = null) {
+            TvRowIconButton(icon = R.drawable.remove, description = removeLabel) {
                 onRemove()
             }
         }
@@ -295,6 +300,11 @@ internal fun TvLocalSongRow(
     onRemove: (() -> Unit)? = null,
 ) {
     val liked = song.song.liked
+    val likeLabel = tvLocalizedString(
+        if (liked) R.string.tv_unlike_song else R.string.tv_like_song,
+        if (liked) R.string.tv_unlike_song_zh_tw else R.string.tv_like_song_zh_tw,
+    )
+    val removeLabel = tvLocalizedString(R.string.tv_remove_song, R.string.tv_remove_song_zh_tw)
     TvSongRow(
         title = song.title,
         artists = song.orderedArtists.joinToString { it.name },
@@ -304,7 +314,7 @@ internal fun TvLocalSongRow(
     ) {
         TvRowIconButton(
             icon = if (liked) R.drawable.favorite else R.drawable.favorite_border,
-            description = null,
+            description = likeLabel,
             active = liked,
         ) {
             tvToggleSongLike(scope, database, syncUtils, song.toSongItem())
@@ -313,7 +323,7 @@ internal fun TvLocalSongRow(
             onAddToPlaylist(song.toSongItem())
         }
         if (onRemove != null) {
-            TvRowIconButton(icon = R.drawable.remove, description = null) {
+            TvRowIconButton(icon = R.drawable.remove, description = removeLabel) {
                 onRemove()
             }
         }

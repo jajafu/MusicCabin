@@ -6,14 +6,20 @@
 package com.metrolist.music.tv
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,8 +27,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -112,7 +122,9 @@ private fun TvLocalPlaylistDetail(
 
     val entity = playlist?.playlist
     if (entity == null) {
-        TvMessage(tvLocalizedString(R.string.tv_loading, R.string.tv_loading))
+        Box(modifier = modifier.fillMaxSize()) {
+            TvMessage(tvLocalizedString(R.string.tv_loading, R.string.tv_loading))
+        }
         return
     }
     val editable = entity.isEditable
@@ -152,6 +164,11 @@ private fun TvLocalPlaylistDetail(
                 onDeleteCancel = { confirmDelete = false },
                 onBack = onBack,
             )
+        }
+        if (entries.isEmpty()) {
+            item(key = "local_empty") {
+                TvMessage(tvLocalizedString(R.string.tv_playlist_empty, R.string.tv_playlist_empty_zh_tw))
+            }
         }
         itemsIndexed(entries, key = { _, entry -> "local_${entry.map.songId}_${entry.map.position}" }) { index, entry ->
             TvLocalSongRow(
@@ -239,8 +256,16 @@ private fun TvOnlinePlaylistDetail(
     val loaded = page
     if (loaded == null) {
         if (failed) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TvMessage(tvLocalizedString(R.string.tv_loading, R.string.tv_loading))
+            Column(
+                modifier = modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TvMessage(
+                    tvLocalizedString(
+                        R.string.tv_playlist_load_failed,
+                        R.string.tv_playlist_load_failed_zh_tw,
+                    ),
+                )
                 TvButton(
                     text = tvLocalizedString(R.string.retry, R.string.retry),
                     selected = false,
@@ -249,7 +274,9 @@ private fun TvOnlinePlaylistDetail(
                 }
             }
         } else {
-            TvMessage(tvLocalizedString(R.string.tv_loading, R.string.tv_loading))
+            Box(modifier = modifier.fillMaxSize()) {
+                TvMessage(tvLocalizedString(R.string.tv_loading, R.string.tv_loading))
+            }
         }
         return
     }
@@ -285,6 +312,11 @@ private fun TvOnlinePlaylistDetail(
                 onDeleteCancel = {},
                 onBack = onBack,
             )
+        }
+        if (loaded.songs.isEmpty()) {
+            item(key = "online_empty") {
+                TvMessage(tvLocalizedString(R.string.tv_playlist_empty, R.string.tv_playlist_empty_zh_tw))
+            }
         }
         itemsIndexed(loaded.songs, key = { _, song -> "online_${song.id}" }) { index, song ->
             TvOnlineSongRow(
@@ -329,6 +361,14 @@ private fun TvDetailHeader(
     onDeleteCancel: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val primaryFocus = remember { FocusRequester() }
+    val backFocus = remember { FocusRequester() }
+    LaunchedEffect(title, primaryEnabled) {
+        withFrameNanos { }
+        runCatching {
+            if (primaryEnabled) primaryFocus.requestFocus() else backFocus.requestFocus()
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -360,13 +400,18 @@ private fun TvDetailHeader(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TvButton(text = primaryLabel, selected = false, enabled = primaryEnabled) {
+            TvButton(
+                text = primaryLabel,
+                selected = false,
+                enabled = primaryEnabled,
+                modifier = Modifier.focusRequester(primaryFocus),
+            ) {
                 onPrimary()
             }
             TvButton(text = bookmarkLabel, selected = bookmarked) {
                 onBookmark()
             }
-            if (showDelete && !confirmDelete) {
+            if (showDelete) {
                 TvButton(
                     text = tvLocalizedString(R.string.tv_delete_playlist, R.string.tv_delete_playlist_zh_tw),
                     selected = false,
@@ -377,38 +422,49 @@ private fun TvDetailHeader(
             TvButton(
                 text = tvLocalizedString(R.string.tv_back, R.string.tv_back_zh_tw),
                 selected = false,
+                modifier = Modifier.focusRequester(backFocus),
             ) {
                 onBack()
             }
         }
-        if (showDelete && confirmDelete) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+    }
+    if (showDelete && confirmDelete) {
+        val cancelFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            runCatching { cancelFocus.requestFocus() }
+        }
+        AlertDialog(
+            onDismissRequest = onDeleteCancel,
+            title = { Text(tvLocalizedString(R.string.tv_delete_playlist, R.string.tv_delete_playlist_zh_tw)) },
+            text = {
                 Text(
-                    text = tvLocalizedString(
+                    tvLocalizedString(
                         R.string.tv_delete_playlist_confirm,
                         R.string.tv_delete_playlist_confirm_zh_tw,
                     ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.weight(1f),
                 )
-                TvButton(
-                    text = tvLocalizedString(R.string.tv_delete_playlist, R.string.tv_delete_playlist_zh_tw),
-                    selected = true,
+            },
+            confirmButton = {
+                Button(
+                    onClick = onDeleteConfirm,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.heightIn(min = 52.dp).tvFocusRing(),
                 ) {
-                    onDeleteConfirm()
+                    Text(tvLocalizedString(R.string.tv_delete_playlist, R.string.tv_delete_playlist_zh_tw))
                 }
-                TvButton(
-                    text = tvLocalizedString(R.string.tv_back, R.string.tv_back_zh_tw),
-                    selected = false,
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = onDeleteCancel,
+                    modifier = Modifier.heightIn(min = 52.dp).focusRequester(cancelFocus).tvFocusRing(),
                 ) {
-                    onDeleteCancel()
+                    Text(stringResource(R.string.photo_frame_cancel))
                 }
-            }
-        }
+            },
+        )
     }
 }

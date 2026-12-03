@@ -6,20 +6,32 @@
 package com.metrolist.music.tv
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,6 +49,8 @@ fun TvAuthPage(
     viewModel: TvAuthViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var confirmLogout by remember { mutableStateOf(false) }
+    var syncTriggered by remember { mutableStateOf(false) }
 
     DisposableEffect(state.loggedIn) {
         if (!state.loggedIn) viewModel.startReceiver()
@@ -64,18 +78,31 @@ fun TvAuthPage(
                 item { TvMessage(tvLocalizedString(
                     com.metrolist.music.R.string.tv_auth_syncing,
                     com.metrolist.music.R.string.tv_auth_syncing_zh_tw)) }
+            } else if (syncTriggered) {
+                item {
+                    Text(
+                        text = tvLocalizedString(
+                            com.metrolist.music.R.string.tv_auth_sync_started,
+                            com.metrolist.music.R.string.tv_auth_sync_started_zh_tw,
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
             }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TvButton(tvLocalizedString(
                         com.metrolist.music.R.string.tv_auth_sync_now,
                         com.metrolist.music.R.string.tv_auth_sync_now_zh_tw), false) {
+                        syncTriggered = true
                         viewModel.syncNow()
                     }
                     TvButton(tvLocalizedString(
                         com.metrolist.music.R.string.tv_auth_logout,
                         com.metrolist.music.R.string.tv_auth_logout_zh_tw), false) {
-                        viewModel.logout()
+                        confirmLogout = true
                     }
                 }
             }
@@ -96,36 +123,108 @@ fun TvAuthPage(
                 }
                 state.url != null -> {
                     item {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            FramePhotoQrCode(state.url!!, tvLocalizedString(
-                                com.metrolist.music.R.string.tv_auth_qr_hint,
-                                com.metrolist.music.R.string.tv_auth_qr_hint_zh_tw))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FramePhotoQrCode(
+                                state.url!!,
+                                tvLocalizedString(
+                                    com.metrolist.music.R.string.tv_auth_qr_hint,
+                                    com.metrolist.music.R.string.tv_auth_qr_hint_zh_tw,
+                                ),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = state.code.chunked(3).joinToString(" "),
+                                    style = MaterialTheme.typography.displayMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 8.sp,
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = tvLocalizedString(
+                                        com.metrolist.music.R.string.tv_auth_address,
+                                        com.metrolist.music.R.string.tv_auth_address_zh_tw,
+                                        state.url!!,
+                                    ),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = tvLocalizedString(
+                                        com.metrolist.music.R.string.tv_auth_hint,
+                                        com.metrolist.music.R.string.tv_auth_hint_zh_tw,
+                                    ),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
                         }
                     }
-                    item {
-                        Text(
-                            text = state.code.chunked(3).joinToString(" "),
-                            style = MaterialTheme.typography.displayMedium.copy(
-                                fontWeight = FontWeight.Bold, letterSpacing = 8.sp),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        )
-                    }
-                    item {
-                        Text(
-                            text = tvLocalizedString(
-                                com.metrolist.music.R.string.tv_auth_address,
-                                com.metrolist.music.R.string.tv_auth_address_zh_tw, state.url!!),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        )
-                    }
-                    item { TvMessage(tvLocalizedString(
-                        com.metrolist.music.R.string.tv_auth_hint,
-                        com.metrolist.music.R.string.tv_auth_hint_zh_tw)) }
                 }
             }
         }
+    }
+    if (confirmLogout) {
+        val cancelFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            runCatching { cancelFocus.requestFocus() }
+        }
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = {
+                Text(
+                    tvLocalizedString(
+                        com.metrolist.music.R.string.tv_auth_logout,
+                        com.metrolist.music.R.string.tv_auth_logout_zh_tw,
+                    ),
+                )
+            },
+            text = {
+                Text(
+                    tvLocalizedString(
+                        com.metrolist.music.R.string.tv_auth_logout_confirm,
+                        com.metrolist.music.R.string.tv_auth_logout_confirm_zh_tw,
+                        state.accountName,
+                    ),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmLogout = false
+                        syncTriggered = false
+                        viewModel.logout()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.heightIn(min = 52.dp).tvFocusRing(),
+                ) {
+                    Text(
+                        tvLocalizedString(
+                            com.metrolist.music.R.string.tv_auth_logout,
+                            com.metrolist.music.R.string.tv_auth_logout_zh_tw,
+                        ),
+                    )
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { confirmLogout = false },
+                    modifier = Modifier.heightIn(min = 52.dp).focusRequester(cancelFocus).tvFocusRing(),
+                ) {
+                    Text(stringResource(com.metrolist.music.R.string.photo_frame_cancel))
+                }
+            },
+        )
     }
 }

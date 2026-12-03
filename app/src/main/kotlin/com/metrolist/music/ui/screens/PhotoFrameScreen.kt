@@ -3,26 +3,43 @@ package com.metrolist.music.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -98,7 +115,7 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
     val exit: () -> Unit = {
         if (!navController.popBackStack()) navController.navigate(Screens.Home.route) { launchSingleTop = true }
     }
-    BackHandler(enabled = !showSettings && !showMediaBrowser, onBack = exit)
+    BackHandler(enabled = !showSettings && !showMediaBrowser && !showLyricsPicker, onBack = exit)
 
     DisposableEffect(lifecycle, viewModel) {
         // Rotation recreates the activity but retains the ViewModel; skip teardown
@@ -157,15 +174,24 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
         // rotation (activity recreation) re-decodes the current photo at the new
         // size, while a plain resize applies the new size to later photos.
         val decodeSize by rememberUpdatedState(width to height)
-        // A cancelled decode can finish cleanup after its replacement has started.
-        // Give each effect its own frame state so old cleanup cannot erase new images.
-        var slides by remember(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser) {
+        val reducedMotion = remember(context) {
+            runCatching {
+                Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+            }.getOrDefault(false)
+        }
+        // Keep the current slide visible while settings or pickers are open so closing
+        // them never flashes black; release bitmaps only when leaving the foreground or clearing photos.
+        var slides by remember(session, foreground) {
             mutableStateOf(FramePlaybackState<coil3.Image>())
         }
         val fade = remember { Animatable(0f) }
 
-        LaunchedEffect(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser) {
-            if (!foreground || showSettings || showMediaBrowser || uris.isEmpty()) return@LaunchedEffect
+        LaunchedEffect(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, showLyricsPicker) {
+            if (!foreground || uris.isEmpty()) {
+                slides = FramePlaybackState()
+                return@LaunchedEffect
+            }
+            if (showSettings || showMediaBrowser || showLyricsPicker) return@LaunchedEffect
             val playback = PhotoFramePlayback<coil3.Image>(
                 load = { uri ->
                     val photoUri = uri.toUri()
@@ -185,22 +211,20 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
                 onUnreadable = viewModel::markUnreadable,
                 unavailableUris = viewModel::unavailableUris,
             )
-            try {
-                playback.play(
-                    session,
-                    state.settings.intervalSeconds * 1000L,
-                    isLandscape = { landscapeNow },
-                    orientationOf = ::coilFrameOrientation,
-                ) { slides = it }
-                // Keep image ownership within this effect, including single-photo/empty states.
-                kotlinx.coroutines.awaitCancellation()
-            } finally {
-                slides = FramePlaybackState()
-            }
+            playback.play(
+                session,
+                state.settings.intervalSeconds * 1000L,
+                isLandscape = { landscapeNow },
+                orientationOf = ::coilFrameOrientation,
+            ) { slides = it }
+            // Keep image ownership within this effect, including single-photo/empty states.
+            kotlinx.coroutines.awaitCancellation()
         }
         LaunchedEffect(slides.incoming) {
             fade.snapTo(0f)
-            if (slides.incoming != null) fade.animateTo(1f, tween(350))
+            if (slides.incoming != null) {
+                if (reducedMotion) fade.snapTo(1f) else fade.animateTo(1f, tween(350))
+            }
         }
 
         val scale = if (state.settings.crop) ContentScale.Crop else ContentScale.Fit
@@ -208,21 +232,76 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
         // fall back to the current song's cover instead of a black screen.
         val showCoverFallback = uris.isEmpty() || slides.exhausted
         val toggleLabel = stringResource(R.string.photo_frame_toggle_controls)
-        Box(Modifier.fillMaxSize().clickable(onClickLabel = toggleLabel) { showControls = !showControls }) {
+        val photoTapInteraction = remember { MutableInteractionSource() }
+        Box(
+            Modifier.fillMaxSize().clickable(
+                interactionSource = photoTapInteraction,
+                indication = null,
+                onClickLabel = toggleLabel,
+            ) { showControls = !showControls },
+        ) {
             if (showCoverFallback) FrameCoverFallback(frameMetadata?.thumbnailUrl, scale)
             FrameSlideDisplay(slides.current, isLandscape, scale)
             slides.incoming?.let { incoming ->
                 FrameSlideDisplay(incoming, isLandscape, scale, Modifier.graphicsLayer { alpha = fade.value })
             }
+            if (uris.isEmpty() && frameMetadata == null && !busy) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.insert_photo),
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(40.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.photo_frame_empty),
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = TextAlign.Center,
+                        )
+                        Button(
+                            onClick = { showSettings = true },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Icon(painterResource(R.drawable.settings), null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.photo_frame_settings))
+                        }
+                    }
+                }
+            }
         }
         if (state.settings.showLyrics && !showSettings && !showMediaBrowser) {
             FrameLyricsOverlay(uiScale = uiScale, s2tEnabled = state.settings.s2tEnabled)
         }
-        if (showControls || uris.isEmpty() || slides.exhausted) {
+        val controlsDuration = if (reducedMotion) 0 else 200
+        val overlayTapInteraction = remember { MutableInteractionSource() }
+        AnimatedVisibility(
+            visible = showControls,
+            enter = fadeIn(tween(controlsDuration)),
+            exit = fadeOut(tween(controlsDuration)),
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+        ) {
             Column(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.8f), Color.Black.copy(alpha = 0.55f), Color.Transparent)))
-                    .windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(start = 4.dp * uiScale, end = 4.dp * uiScale, top = 4.dp * uiScale, bottom = 0.dp),
+                Modifier.fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.82f), Color.Black.copy(alpha = 0.58f), Color.Transparent)))
+                    .clickable(
+                        interactionSource = overlayTapInteraction,
+                        indication = null,
+                        onClickLabel = toggleLabel,
+                    ) { showControls = false }
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 12.dp * uiScale, end = 12.dp * uiScale, top = 8.dp * uiScale, bottom = 14.dp * uiScale),
                 verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
             ) {
                 FrameOverlayContent(

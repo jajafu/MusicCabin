@@ -23,6 +23,7 @@ internal fun LazyListScope.driveFolderSettings(
     state: DriveProbeState<Image>,
     controller: DriveProbeController<Image>,
     ui: DriveAuthorizationUi,
+    onRequestDisconnect: () -> Unit,
 ) {
     item {
         FrameSettingsCard {
@@ -33,12 +34,6 @@ internal fun LazyListScope.driveFolderSettings(
                     Text(frameV2String(if (state.connected) FrameV2Text.Connected else FrameV2Text.NotConnected),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(
-                    checked = state.enabled,
-                    onCheckedChange = controller::setEnabled,
-                    enabled = state.initialized && BuildConfig.DRIVE_OAUTH_AVAILABLE,
-                    modifier = Modifier.semanticsForFrameToggle(frameV2String(FrameV2Text.Enable)),
-                )
             }
             state.account?.let {
                 Text(it.emailAddress, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -47,8 +42,8 @@ internal fun LazyListScope.driveFolderSettings(
             if (!state.connected) {
                 Text(frameV2String(FrameV2Text.Permission), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(
-                    onClick = { controller.connect(ui) },
-                    enabled = state.initialized && state.enabled && !state.busy,
+                    onClick = { controller.enableAndConnect(ui) },
+                    enabled = state.initialized && BuildConfig.DRIVE_OAUTH_AVAILABLE && !state.busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 ) { Text(frameV2String(FrameV2Text.Connect)) }
             }
@@ -57,19 +52,33 @@ internal fun LazyListScope.driveFolderSettings(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(frameV2String(if (state.awaitingConsent) FrameV2Text.Authorizing else FrameV2Text.Preparing),
                         Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = controller::stop, modifier = Modifier.heightIn(min = 48.dp)) {
+                    TextButton(onClick = controller::cancelOperation, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text(frameV2String(FrameV2Text.Cancel))
                     }
                 }
             }
             if (state.account != null) {
-                TextButton(onClick = controller::disconnect, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) {
+                TextButton(
+                    onClick = onRequestDisconnect,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp),
+                ) {
                     Text(frameV2String(FrameV2Text.Disconnect))
                 }
             }
         }
     }
-    state.error?.let { error -> item { FrameSettingsError(frameV2String(error.failure.text())) } }
+    state.error?.let { error ->
+        item {
+            val code = error.code?.let { "${error.failure.name}-$it" }
+            val message = if (code != null) {
+                "${frameV2String(error.failure.text())}\n${frameV2String(FrameV2Text.ErrorCode, code)}"
+            } else {
+                frameV2String(error.failure.text())
+            }
+            FrameSettingsError(message)
+        }
+    }
     if (state.connected) {
         item {
             FrameSettingsSectionTitle(frameV2String(FrameV2Text.FolderSelection))
@@ -84,6 +93,18 @@ internal fun LazyListScope.driveFolderSettings(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
+                        state.selectedPath?.let { activePath ->
+                            val activeName = (listOf(frameV2String(FrameV2Text.Root)) + activePath.map { it.name }).joinToString(" / ")
+                            val countSuffix = if (state.photos.isNotEmpty()) " (${state.photos.size})" else ""
+                            Text(
+                                frameV2String(FrameV2Text.PlayingFolder, "$activeName$countSuffix"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

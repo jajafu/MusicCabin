@@ -36,7 +36,6 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertube.YouTube
-import com.metrolist.innertube.YouTubeConstants
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.filterExplicit
@@ -99,14 +98,17 @@ internal fun carOnlineSongMediaId(playlistBrowseId: String, videoId: String): St
  * dereference it unconditionally, so a tag-less item would crash the queue page. Pure and
  * internal so the contract stays unit-testable.
  */
-internal fun rebuildCarYouTubeMediaItem(videoId: String, metadata: MediaMetadata): MediaItem {
-    val appMetadata = AppMediaMetadata(
+internal fun rebuildCarYouTubeMetadata(videoId: String, metadata: MediaMetadata): AppMediaMetadata =
+    AppMediaMetadata(
         id = videoId,
         title = metadata.title?.toString().orEmpty(),
         artists = listOf(AppMediaMetadata.Artist(id = null, name = metadata.artist?.toString().orEmpty())),
         duration = 0,
         thumbnailUrl = metadata.artworkUri?.toString(),
     )
+
+internal fun rebuildCarYouTubeMediaItem(videoId: String, metadata: MediaMetadata): MediaItem {
+    val appMetadata = rebuildCarYouTubeMetadata(videoId, metadata)
     return MediaItem.Builder()
         .setMediaId(videoId)
         .setUri(videoId)
@@ -908,6 +910,39 @@ constructor(
                     }
                 }
 
+                MusicService.VOICE_PLAY -> {
+                    if (!MediaControllerCommandPolicy.canUseCustomCommands(controller.isTrusted)) {
+                        return@future defaultResult
+                    }
+                    val request = mediaItems.firstOrNull()?.mediaId?.let(::parseVoicePlayMediaId)
+                        ?: return@future defaultResult
+                    val firstMediaItem = mediaItems.first()
+                    val seedMetadata =
+                        database.song(request.songId).first()?.toMediaMetadata()
+                            ?: rebuildCarYouTubeMetadata(request.songId, firstMediaItem.mediaMetadata)
+
+                    if (request.buildRadio) {
+                        service.buildVoiceRadioQueue(seedMetadata)?.let {
+                            return@future it
+                        }
+                    }
+
+                    val resolvedItems =
+                        mediaItems.mapIndexedNotNull { index, item ->
+                            val id = if (index == 0) request.songId else item.mediaId
+                            if (id.isBlank()) {
+                                null
+                            } else {
+                                database.song(id).first()?.toMediaItem()
+                                    ?: rebuildCarYouTubeMediaItem(id, item.mediaMetadata)
+                            }
+                        }
+                    if (resolvedItems.isEmpty()) {
+                        return@future defaultResult
+                    }
+                    MediaItemsWithStartPosition(resolvedItems, 0, C.TIME_UNSET)
+                }
+
                 MusicService.SEARCH -> {
                     val songId = path.getOrNull(2) ?: return@future defaultResult
                     val searchQuery = path.getOrNull(1) ?: return@future defaultResult
@@ -993,15 +1028,8 @@ constructor(
         mediaItems.mapNotNull { resolveCarMediaItem(it) }
     }
 
-    private suspend fun searchOnlineSongs(query: String): List<SongItem> {
-        val summaries = YouTube.searchSummary(query).getOrNull()?.summaries ?: return emptyList()
-        return rankVoiceSearchSongs(
-            summaries = summaries,
-            topResultSectionTitle = YouTubeConstants.DEFAULT_TOP_RESULT,
-        )
-            .filterExplicit(context.dataStore.get(HideExplicitKey, false))
-            .filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false))
-    }
+    private suspend fun searchOnlineSongs(query: String): List<SongItem> =
+        searchOnlineVoiceSongs(context, query)
 
     private fun withCarArtwork(items: List<MediaItem>, browser: MediaSession.ControllerInfo): List<MediaItem> =
         items.map { item ->

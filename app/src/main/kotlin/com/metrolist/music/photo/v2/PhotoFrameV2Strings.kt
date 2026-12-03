@@ -51,6 +51,9 @@ enum class FrameV2Text(@StringRes val english: Int, @StringRes val traditionalCh
     Configuration(R.string.photo_frame_v2_configuration, R.string.photo_frame_v2_configuration_zh_tw),
     S2tMode(R.string.photo_frame_s2t, R.string.photo_frame_s2t_zh_tw),
     VocalReduction(R.string.photo_frame_vocal_reduction, R.string.photo_frame_vocal_reduction_zh_tw),
+    VocalReductionDesc(R.string.photo_frame_vocal_reduction_desc, R.string.photo_frame_vocal_reduction_desc_zh_tw),
+    VocalReductionCastHint(R.string.photo_frame_vocal_reduction_cast_hint, R.string.photo_frame_vocal_reduction_cast_hint_zh_tw),
+    VocalReductionMonoHint(R.string.photo_frame_vocal_reduction_mono_hint, R.string.photo_frame_vocal_reduction_mono_hint_zh_tw),
     Network(R.string.photo_frame_v2_network, R.string.photo_frame_v2_network_zh_tw),
     PermissionDenied(R.string.photo_frame_v2_permission_denied, R.string.photo_frame_v2_permission_denied_zh_tw),
     NotFound(R.string.photo_frame_v2_not_found, R.string.photo_frame_v2_not_found_zh_tw),
@@ -63,6 +66,9 @@ enum class FrameV2Text(@StringRes val english: Int, @StringRes val traditionalCh
     InvalidResponse(R.string.photo_frame_v2_invalid_response, R.string.photo_frame_v2_invalid_response_zh_tw),
     Unknown(R.string.photo_frame_v2_unknown, R.string.photo_frame_v2_unknown_zh_tw),
     ErrorCode(R.string.photo_frame_v2_error_code, R.string.photo_frame_v2_error_code_zh_tw),
+    PlayingFolder(R.string.photo_frame_v2_playing_folder, R.string.photo_frame_v2_playing_folder_zh_tw),
+    DisconnectConfirm(R.string.photo_frame_v2_disconnect_confirm, R.string.photo_frame_v2_disconnect_confirm_zh_tw),
+    DriveTransferNote(R.string.photo_frame_v2_drive_transfer_note, R.string.photo_frame_v2_drive_transfer_note_zh_tw),
 }
 
 @Composable

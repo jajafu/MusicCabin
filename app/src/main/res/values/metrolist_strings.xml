@@ -41,6 +41,56 @@
     <string name="tv_add_to_playlist_zh_tw" translatable="false">加入歌單</string>
     <string name="tv_new_playlist">New playlist</string>
     <string name="tv_new_playlist_zh_tw" translatable="false">新增歌單</string>
+    <string name="tv_existing_playlists" translatable="false">Existing playlists</string>
+    <string name="tv_existing_playlists_zh_tw" translatable="false">現有歌單</string>
+    <string name="tv_no_editable_playlists" translatable="false">No editable playlists yet. Enter a name above to create one.</string>
+    <string name="tv_no_editable_playlists_zh_tw" translatable="false">還沒有可編輯的歌單，請在上方輸入名稱建立。</string>
+    <string name="tv_playlist_load_failed" translatable="false">Could not load playlist. Check your network and retry.</string>
+    <string name="tv_playlist_load_failed_zh_tw" translatable="false">無法載入歌單，請檢查網路後重試。</string>
+    <string name="frame_lyrics_offset_status" translatable="false">Lyrics offset %1$s ms</string>
+    <string name="frame_lyrics_offset_status_zh_tw" translatable="false">歌詞偏移 %1$s ms</string>
+    <string name="tv_stop_and_exit_confirm" translatable="false">Stop playback and exit MusicCabin?</string>
+    <string name="tv_stop_and_exit_confirm_zh_tw" translatable="false">要停止播放並退出 MusicCabin 嗎？</string>
+    <string name="tv_home_load_failed" translatable="false">Could not load recommendations. Check your network and retry.</string>
+    <string name="tv_home_load_failed_zh_tw" translatable="false">無法載入推薦內容，請檢查網路後重試。</string>
+    <string name="tv_search_failed" translatable="false">Search failed. Check your network and retry.</string>
+    <string name="tv_search_failed_zh_tw" translatable="false">搜尋失敗，請檢查網路後重試。</string>
+    <string name="tv_dismiss" translatable="false">Dismiss</string>
+    <string name="tv_dismiss_zh_tw" translatable="false">略過</string>
+    <string name="tv_shuffle" translatable="false">Shuffle</string>
+    <string name="tv_shuffle_zh_tw" translatable="false">隨機播放</string>
+    <string name="tv_repeat_off" translatable="false">Repeat: Off</string>
+    <string name="tv_repeat_off_zh_tw" translatable="false">循環：關閉</string>
+    <string name="tv_repeat_all" translatable="false">Repeat: All</string>
+    <string name="tv_repeat_all_zh_tw" translatable="false">循環：全部</string>
+    <string name="tv_repeat_one" translatable="false">Repeat: One</string>
+    <string name="tv_repeat_one_zh_tw" translatable="false">循環：單曲</string>
+    <string name="tv_remove_song" translatable="false">Remove</string>
+    <string name="tv_remove_song_zh_tw" translatable="false">移除</string>
+    <string name="tv_like_song" translatable="false">Like</string>
+    <string name="tv_like_song_zh_tw" translatable="false">收藏歌曲</string>
+    <string name="tv_unlike_song" translatable="false">Unlike</string>
+    <string name="tv_unlike_song_zh_tw" translatable="false">取消收藏</string>
+    <string name="tv_playlist_empty" translatable="false">This playlist has no songs yet.</string>
+    <string name="tv_playlist_empty_zh_tw" translatable="false">這個歌單目前沒有歌曲。</string>
+    <string name="tv_auth_logout_confirm" translatable="false">Log out of %1$s and clear synced library data on this TV?</string>
+    <string name="tv_auth_logout_confirm_zh_tw" translatable="false">要登出 %1$s 並清除這台電視的同步收藏嗎？</string>
+    <string name="tv_auth_sync_started" translatable="false">Sync started — your library will update shortly.</string>
+    <string name="tv_auth_sync_started_zh_tw" translatable="false">已開始同步，收藏清單稍後更新。</string>
+    <string name="tv_authorize_invalid_address" translatable="false">Enter a valid TV IP or host (e.g. 192.168.1.10:18765).</string>
+    <string name="tv_authorize_invalid_address_zh_tw" translatable="false">請輸入有效的電視 IP 或網址（例如 192.168.1.10:18765）。</string>
+    <string name="tv_authorize_invalid_code" translatable="false">Enter the 6-digit code shown on the TV.</string>
+    <string name="tv_authorize_invalid_code_zh_tw" translatable="false">請輸入電視上顯示的 6 位數配對碼。</string>
+    <string name="frame_transfer_copied" translatable="false">Address copied</string>
+    <string name="frame_transfer_copied_zh_tw" translatable="false">已複製網址</string>
+    <string name="frame_transfer_tap_copy" translatable="false">Tap to copy</string>
+    <string name="frame_transfer_tap_copy_zh_tw" translatable="false">點擊複製</string>
+    <string name="photo_frame_v2_playing_folder" translatable="false">Playing folder: %1$s</string>
+    <string name="photo_frame_v2_playing_folder_zh_tw" translatable="false">目前播放資料夾：%1$s</string>
+    <string name="photo_frame_v2_disconnect_confirm" translatable="false">Disconnect Google Drive from this device? Saved account and playback folder selection will be removed.</string>
+    <string name="photo_frame_v2_disconnect_confirm_zh_tw" translatable="false">要在本機解除 Google Drive 連線嗎？此裝置保存的帳戶與播放資料夾設定將會移除。</string>
+    <string name="photo_frame_v2_drive_transfer_note" translatable="false">Received photos are stored locally and shown when Photo source is set to Local photos. Song requests work in any mode.</string>
+    <string name="photo_frame_v2_drive_transfer_note_zh_tw" translatable="false">手機傳入的照片會儲存在本機，切換至「本地照片」來源時才會顯示；點歌功能在任何模式皆可使用。</string>
     <string name="tv_playlist_name_hint">Playlist name</string>
     <string name="tv_playlist_name_hint_zh_tw" translatable="false">歌單名稱</string>
     <string name="tv_create">Create</string>
@@ -1229,6 +1279,20 @@
     <string name="photo_frame_s2t_zh_tw" translatable="false">歌詞簡轉繁</string>
     <string name="photo_frame_vocal_reduction">Vocal reduction</string>
     <string name="photo_frame_vocal_reduction_zh_tw" translatable="false">人聲減弱</string>
+    <string name="photo_frame_vocal_original">Original vocal</string>
+    <string name="photo_frame_vocal_original_zh_tw" translatable="false">原唱</string>
+    <string name="photo_frame_vocal_accompaniment">Accompaniment (vocal reduction)</string>
+    <string name="photo_frame_vocal_accompaniment_zh_tw" translatable="false">伴唱（人聲減弱）</string>
+    <string name="photo_frame_vocal_switch_to_accompaniment">Original · Switch to accompaniment</string>
+    <string name="photo_frame_vocal_switch_to_accompaniment_zh_tw" translatable="false">原唱 · 切換伴唱</string>
+    <string name="photo_frame_vocal_switch_to_original">Accompaniment · Switch to original</string>
+    <string name="photo_frame_vocal_switch_to_original_zh_tw" translatable="false">伴唱 · 切換原唱</string>
+    <string name="photo_frame_vocal_reduction_desc">Reduces center vocals in stereo tracks (not for mono or Cast)</string>
+    <string name="photo_frame_vocal_reduction_desc_zh_tw" translatable="false">降低立體聲中央人聲（不適用於單聲道或投放）</string>
+    <string name="photo_frame_vocal_reduction_cast_hint">Unavailable while casting (local playback only)</string>
+    <string name="photo_frame_vocal_reduction_cast_hint_zh_tw" translatable="false">投放中無法使用（僅支援本機播放）</string>
+    <string name="photo_frame_vocal_reduction_mono_hint">Current track is mono — vocal reduction has no effect</string>
+    <string name="photo_frame_vocal_reduction_mono_hint_zh_tw" translatable="false">目前曲目為單聲道，人聲減弱無效果</string>
     <string name="photo_frame_sources">Photos: %1$d</string>
     <string name="photo_frame_rescan">Rescan sources</string>
     <string name="photo_frame_clear">Clear selection</string>
@@ -1292,8 +1356,8 @@
     <string name="photo_frame_v2_no_folders_zh_tw" translatable="false">這裡沒有子資料夾。</string>
     <string name="photo_frame_v2_preview_limit" translatable="false">Plays direct JPEG, PNG and WebP photos up to 20 MiB each; subfolders are excluded. Image cache capacity and clearing follow Storage settings. A zero cache capacity keeps no photos.</string>
     <string name="photo_frame_v2_preview_limit_zh_tw" translatable="false">播放直屬 JPEG、PNG 與 WebP 照片，每張上限 20 MiB，不含子資料夾。圖片快取容量與清除沿用儲存空間設定；容量為 0 時不保留照片。</string>
-    <string name="photo_frame_v2_unavailable" translatable="false">This device cannot currently connect to Google Drive. Check Google services or disable Drive testing.</string>
-    <string name="photo_frame_v2_unavailable_zh_tw" translatable="false">這部裝置目前無法連接 Google Drive。請檢查 Google 服務，或停用 Drive 測試。</string>
+    <string name="photo_frame_v2_unavailable" translatable="false">This device cannot currently connect to Google Drive. Check Google services and retry.</string>
+    <string name="photo_frame_v2_unavailable_zh_tw" translatable="false">這部裝置目前無法連接 Google Drive，請檢查 Google 服務後重試。</string>
     <string name="photo_frame_v2_cancelled" translatable="false">Authorization was cancelled. You can retry manually.</string>
     <string name="photo_frame_v2_cancelled_zh_tw" translatable="false">授權已取消，可手動重試。</string>
     <string name="photo_frame_v2_timeout" translatable="false">Google services timed out. Check the connection and retry.</string>
@@ -1314,16 +1378,16 @@
     <string name="photo_frame_v2_rate_limited_zh_tw" translatable="false">Drive 已限制請求頻率，請稍後重試。</string>
     <string name="photo_frame_v2_server" translatable="false">Drive is temporarily unavailable. Retry later.</string>
     <string name="photo_frame_v2_server_zh_tw" translatable="false">Drive 暫時無法使用，請稍後重試。</string>
-    <string name="photo_frame_v2_too_large" translatable="false">The file or response exceeds this test’s size limit.</string>
-    <string name="photo_frame_v2_too_large_zh_tw" translatable="false">檔案或回應超過此測試的大小限制。</string>
+    <string name="photo_frame_v2_too_large" translatable="false">This photo exceeds the 20 MiB size limit.</string>
+    <string name="photo_frame_v2_too_large_zh_tw" translatable="false">照片超過 20 MiB 大小上限。</string>
     <string name="photo_frame_v2_invalid_image" translatable="false">This device could not decode the photo.</string>
     <string name="photo_frame_v2_invalid_image_zh_tw" translatable="false">這部裝置無法解碼此照片。</string>
     <string name="photo_frame_v2_storage" translatable="false">Could not save the change or temporary file. Check free storage and retry.</string>
     <string name="photo_frame_v2_storage_zh_tw" translatable="false">無法儲存變更或暫存檔，請檢查可用空間後重試。</string>
     <string name="photo_frame_v2_invalid_response" translatable="false">Drive returned an incomplete or unsupported response. Refresh and retry.</string>
     <string name="photo_frame_v2_invalid_response_zh_tw" translatable="false">Drive 回傳不完整或不支援的回應，請重新整理後重試。</string>
-    <string name="photo_frame_v2_unknown" translatable="false">The test failed. Retry, or check the numeric error code in the test guide.</string>
-    <string name="photo_frame_v2_unknown_zh_tw" translatable="false">測試失敗，請重試，或依測試指南檢查數字錯誤碼。</string>
+    <string name="photo_frame_v2_unknown" translatable="false">Could not connect to Google Drive. Please retry.</string>
+    <string name="photo_frame_v2_unknown_zh_tw" translatable="false">無法連接 Google Drive，請稍後重試。</string>
     <string name="photo_frame_v2_error_code" translatable="false">Error code: %1$s</string>
     <string name="photo_frame_v2_error_code_zh_tw" translatable="false">錯誤碼：%1$s</string>
     <string name="photo_frame_v2_preparing" translatable="false">Preparing photos…</string>
@@ -1351,7 +1415,7 @@
     <string name="photo_frame_v2_selected_photos" translatable="false">Selected photos</string>
     <string name="photo_frame_v2_selected_photos_zh_tw" translatable="false">已選照片</string>
     <string name="photo_frame_v2_folder_selection" translatable="false">Playback folder</string>
-    <string name="photo_frame_v2_folder_selection_zh_tw" translatable="false">播放相簿</string>
+    <string name="photo_frame_v2_folder_selection_zh_tw" translatable="false">播放資料夾</string>
     <string name="photo_frame_v2_drive_details" translatable="false">Connection and permissions</string>
     <string name="photo_frame_v2_drive_details_zh_tw" translatable="false">連線與權限說明</string>
     <string name="photo_frame_v2_format_and_cache" translatable="false">Formats and image cache</string>

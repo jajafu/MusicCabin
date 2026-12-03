@@ -14,35 +14,45 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -60,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import coil3.compose.AsyncImage
 import com.metrolist.innertube.YouTube
@@ -91,6 +102,9 @@ import com.metrolist.music.utils.get
 import com.metrolist.music.ui.utils.resize
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class TvPage { HOME, SEARCH, QUEUE, UPDATE, FRAME, LIBRARY, PLAYLIST, ACCOUNT }
@@ -130,12 +144,19 @@ fun TvScreen(
         ?: remember { mutableStateOf(emptyList<Timeline.Window>()) }
     val currentQueueIndex by playerConnection?.currentWindowIndex?.collectAsStateWithLifecycle()
         ?: remember { mutableIntStateOf(-1) }
+    val shuffleEnabled by playerConnection?.shuffleModeEnabled?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(false) }
+    val repeatMode by playerConnection?.repeatMode?.collectAsStateWithLifecycle()
+        ?: remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
 
     var page by remember { mutableStateOf(TvPage.HOME) }
     var homeReload by remember { mutableIntStateOf(0) }
     var homeSections by remember { mutableStateOf<List<TvSongSection>>(emptyList()) }
     var homeLoading by remember { mutableStateOf(true) }
     var homeFailed by remember { mutableStateOf(false) }
+    var updateBannerDismissed by remember { mutableStateOf(false) }
+    var confirmExit by remember { mutableStateOf(false) }
+    var railHasFocus by remember { mutableStateOf(false) }
     var playlistTarget by remember { mutableStateOf<TvPlaylistTarget?>(null) }
     var playlistReturnPage by remember { mutableStateOf(TvPage.HOME) }
     var addToPlaylistSong by remember { mutableStateOf<SongItem?>(null) }
@@ -153,6 +174,35 @@ fun TvScreen(
     val libraryFocus = remember { FocusRequester() }
     val accountFocus = remember { FocusRequester() }
     val searchFieldFocus = remember { FocusRequester() }
+    val railListState = rememberLazyListState()
+    val queueListState = rememberLazyListState()
+    val railCanScrollUp by remember { derivedStateOf { railListState.canScrollBackward } }
+    val railCanScrollDown by remember { derivedStateOf { railListState.canScrollForward } }
+    var playbackProgress by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(playerConnection, metadata?.id, playing) {
+        val player = playerConnection?.player
+        if (player == null || metadata == null) {
+            playbackProgress = 0f
+            return@LaunchedEffect
+        }
+        fun sample(): Float {
+            val dur = runCatching { player.duration }.getOrDefault(0L)
+            val pos = runCatching { player.currentPosition }.getOrDefault(0L)
+            return if (dur > 0L) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
+        }
+        playbackProgress = sample()
+        while (playing && isActive) {
+            delay(1_000L)
+            playbackProgress = sample()
+        }
+    }
+    LaunchedEffect(page, currentQueueIndex) {
+        if (page == TvPage.QUEUE && currentQueueIndex in queueWindows.indices) {
+            // +2 accounts for the Queue heading and Shuffle/Repeat action row.
+            queueListState.scrollToItem((currentQueueIndex + 2).coerceAtLeast(0))
+        }
+    }
 
     val updateState = remember { TvUpdateState() }
     val updateScope = rememberCoroutineScope()
@@ -195,21 +245,32 @@ fun TvScreen(
         }
         if (autoOpen) page = TvPage.FRAME
     }
-    BackHandler(page != TvPage.HOME) {
-        if (page == TvPage.PLAYLIST) {
-            page = playlistReturnPage
-        } else {
-            page = TvPage.HOME
+    BackHandler(page != TvPage.HOME || !railHasFocus) {
+        when {
+            page == TvPage.PLAYLIST -> page = playlistReturnPage
+            page != TvPage.HOME -> page = TvPage.HOME
+            else -> {
+                tvScope.launch {
+                    railListState.scrollToItem(0)
+                    withFrameNanos { }
+                    runCatching { homeFocus.requestFocus() }
+                }
+            }
         }
     }
     LaunchedEffect(page) {
+        suspend fun focusRailItem(index: Int, requester: FocusRequester) {
+            railListState.scrollToItem(index)
+            withFrameNanos { }
+            runCatching { requester.requestFocus() }
+        }
         when (page) {
-            TvPage.HOME -> homeFocus.requestFocus()
-            TvPage.SEARCH -> searchFieldFocus.requestFocus()
-            TvPage.QUEUE -> queueFocus.requestFocus()
-            TvPage.LIBRARY -> libraryFocus.requestFocus()
-            TvPage.ACCOUNT -> accountFocus.requestFocus()
-            TvPage.PLAYLIST -> if (playlistReturnPage == TvPage.LIBRARY) libraryFocus.requestFocus() else homeFocus.requestFocus()
+            TvPage.HOME -> focusRailItem(0, homeFocus)
+            TvPage.SEARCH -> focusRailItem(1, searchFocus)
+            TvPage.QUEUE -> focusRailItem(2, queueFocus)
+            TvPage.LIBRARY -> focusRailItem(3, libraryFocus)
+            TvPage.ACCOUNT -> focusRailItem(4, accountFocus)
+            TvPage.PLAYLIST -> Unit
             TvPage.UPDATE -> Unit
             TvPage.FRAME -> Unit
         }
@@ -324,11 +385,22 @@ fun TvScreen(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
     ) {
         Row(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(
+                    start = TV_OVERSCAN_HORIZONTAL,
+                    end = TV_OVERSCAN_HORIZONTAL,
+                    top = TV_OVERSCAN_VERTICAL,
+                    bottom = 16.dp,
+                ),
             horizontalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             Surface(
-                modifier = Modifier.width(228.dp).fillMaxHeight(),
+                modifier = Modifier
+                    .width(228.dp)
+                    .fillMaxHeight()
+                    .onFocusChanged { railHasFocus = it.hasFocus },
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
             ) {
@@ -344,9 +416,28 @@ fun TvScreen(
                         maxLines = 2,
                         modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 24.dp),
                     )
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (railCanScrollUp) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(R.drawable.expand_less),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        state = railListState,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         item {
-                            TvNavigationItem(stringResource(R.string.home), R.drawable.home_outlined, page == TvPage.HOME, Modifier.focusRequester(homeFocus)) {
+                            TvNavigationItem(
+                                stringResource(R.string.home),
+                                R.drawable.home_outlined,
+                                page == TvPage.HOME || (page == TvPage.PLAYLIST && playlistReturnPage == TvPage.HOME),
+                                Modifier.focusRequester(homeFocus),
+                            ) {
                                 page = TvPage.HOME
                             }
                         }
@@ -361,7 +452,12 @@ fun TvScreen(
                             }
                         }
                         item {
-                            TvNavigationItem(tvLocalizedString(R.string.tv_library, R.string.tv_library_zh_tw), R.drawable.library_music, page == TvPage.LIBRARY, Modifier.focusRequester(libraryFocus)) {
+                            TvNavigationItem(
+                                tvLocalizedString(R.string.tv_library, R.string.tv_library_zh_tw),
+                                R.drawable.library_music,
+                                page == TvPage.LIBRARY || (page == TvPage.PLAYLIST && playlistReturnPage == TvPage.LIBRARY),
+                                Modifier.focusRequester(libraryFocus),
+                            ) {
                                 page = TvPage.LIBRARY
                             }
                         }
@@ -384,11 +480,21 @@ fun TvScreen(
                             }
                         }
                     }
+                    if (railCanScrollDown) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(R.drawable.expand_more),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                     TvNavigationItem(
                         tvLocalizedString(R.string.tv_stop_and_exit, R.string.tv_stop_and_exit_zh_tw),
                         R.drawable.close,
                         false,
-                    ) { onExitApp() }
+                    ) { confirmExit = true }
                 }
             }
 
@@ -397,9 +503,9 @@ fun TvScreen(
                     LazyColumn(
                         modifier = Modifier.weight(1f).fillMaxSize(),
                         state = rememberLazyListState(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (BuildConfig.UPDATER_AVAILABLE && updateState.hasUpdate && updateState.latestVersion != null) {
+                        if (BuildConfig.UPDATER_AVAILABLE && updateState.hasUpdate && updateState.latestVersion != null && !updateBannerDismissed) {
                             item(key = "tv_update_banner") {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -408,7 +514,7 @@ fun TvScreen(
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
@@ -427,72 +533,112 @@ fun TvScreen(
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                             )
                                         }
-                                        TvButton(tvLocalizedString(R.string.tv_update, R.string.tv_update_zh_tw), false) {
+                                        TvButton(tvLocalizedString(R.string.tv_dismiss, R.string.tv_dismiss_zh_tw), false) {
+                                            updateBannerDismissed = true
+                                        }
+                                        TvButton(tvLocalizedString(R.string.tv_update, R.string.tv_update_zh_tw), true) {
                                             page = TvPage.UPDATE
                                         }
                                     }
                                 }
                             }
                         }
-                        if (localSongs.isNotEmpty()) item {
-                            TvHeading(
-                                stringResource(R.string.quick_picks),
-                                tvLocalizedString(R.string.tv_listening_history, R.string.tv_listening_history_zh_tw),
-                            )
-                        }
-                        items(localSongs, key = { "local_${it.id}" }) { song ->
-                            TvLocalSongRow(
-                                song = song,
-                                syncUtils = syncUtils,
-                                scope = tvScope,
-                                database = database,
-                                enabled = ready,
-                                addLabel = addToPlaylistLabel,
-                                onPlay = {
-                                    playerConnection?.playQueue(
-                                        ListQueue(
-                                            title = quickPicksTitle,
-                                            items = localSongs.map { it.toMediaItem() },
-                                            startIndex = localSongs.indexOfFirst { it.id == song.id },
+                        if (localSongs.isNotEmpty()) {
+                            item(key = "quick_picks_heading") {
+                                TvHeading(
+                                    stringResource(R.string.quick_picks),
+                                    tvLocalizedString(R.string.tv_listening_history, R.string.tv_listening_history_zh_tw),
+                                )
+                            }
+                            item(key = "quick_picks_row") {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    itemsIndexed(localSongs, key = { _, song -> "local_${song.id}" }) { index, song ->
+                                        TvCarouselCard(
+                                            title = song.title,
+                                            subtitle = song.orderedArtists.joinToString { it.name },
+                                            thumbnailUrl = song.thumbnailUrl?.resize(320, 320),
+                                            enabled = ready,
+                                            onClick = {
+                                                playerConnection?.playQueue(
+                                                    ListQueue(
+                                                        title = quickPicksTitle,
+                                                        items = localSongs.map { it.toMediaItem() },
+                                                        startIndex = index,
+                                                    ),
+                                                )
+                                            },
                                         )
-                                    )
-                                },
-                                onAddToPlaylist = { addToPlaylistSong = it },
-                            )
+                                    }
+                                }
+                            }
                         }
                         homeSections.forEachIndexed { sectionIndex, section ->
                             item(key = "section_$sectionIndex") {
                                 TvHeading(section.title, section.label)
                             }
-                            items(section.songs, key = { "remote_${it.id}" }) { song ->
-                                TvOnlineSongRow(
-                                    song = song,
-                                    database = database,
-                                    syncUtils = syncUtils,
-                                    scope = tvScope,
-                                    enabled = ready,
-                                    addLabel = addToPlaylistLabel,
-                                    onPlay = {
-                                        playerConnection?.playQueue(
-                                            YouTubeQueue(WatchEndpoint(videoId = song.id), song.toMediaMetadata())
-                                        )
-                                    },
-                                    onAddToPlaylist = { addToPlaylistSong = song },
-                                )
+                            if (section.songs.isNotEmpty()) {
+                                item(key = "section_songs_$sectionIndex") {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                        items(section.songs, key = { "remote_${it.id}" }) { song ->
+                                            TvCarouselCard(
+                                                title = song.title,
+                                                subtitle = song.artists.joinToString { it.name },
+                                                thumbnailUrl = song.thumbnail.resize(320, 320),
+                                                enabled = ready,
+                                                onClick = {
+                                                    playerConnection?.playQueue(
+                                                        YouTubeQueue(WatchEndpoint(videoId = song.id), song.toMediaMetadata()),
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            items(section.playlists, key = { "playlist_${it.id}" }) { playlist ->
-                                TvHomePlaylistRow(
-                                    playlist = playlist,
-                                    database = database,
-                                    scope = tvScope,
-                                    saveLabel = saveLabel,
-                                    onOpen = { openPlaylist(TvPlaylistTarget.Online(playlist.id)) },
-                                )
+                            if (section.playlists.isNotEmpty()) {
+                                item(key = "section_playlists_$sectionIndex") {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                        items(section.playlists, key = { "playlist_${it.id}" }) { playlist ->
+                                            TvCarouselCard(
+                                                title = playlist.title,
+                                                subtitle = listOfNotNull(playlist.author?.name, playlist.songCountText).joinToString(" · "),
+                                                thumbnailUrl = playlist.thumbnail?.resize(320, 320),
+                                                enabled = true,
+                                                onClick = { openPlaylist(TvPlaylistTarget.Online(playlist.id)) },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                        if (homeLoading) item { TvMessage(stringResource(R.string.tv_loading)) }
-                        if (homeFailed) item {
-                            TvButton(stringResource(R.string.retry), false) { homeReload++ }
+                        if (homeLoading) {
+                            item(key = "home_loading") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.padding(12.dp),
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                                    Text(
+                                        text = stringResource(R.string.tv_loading),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                }
+                            }
+                        }
+                        if (homeFailed) {
+                            item(key = "home_failed") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = tvLocalizedString(R.string.tv_home_load_failed, R.string.tv_home_load_failed_zh_tw),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                    )
+                                    TvButton(stringResource(R.string.retry), false) { homeReload++ }
+                                }
+                            }
                         }
                         if (!homeLoading && quickPicks.isEmpty() && homeSections.isEmpty() && !homeFailed) {
                             item { TvMessage(stringResource(R.string.tv_empty_home)) }
@@ -502,7 +648,10 @@ fun TvScreen(
                 TvPage.SEARCH -> {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         TvHeading(stringResource(R.string.search))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             OutlinedTextField(
                                 value = searchText,
                                 onValueChange = { searchText = it },
@@ -512,6 +661,14 @@ fun TvScreen(
                                 keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
                                 modifier = Modifier.weight(1f).focusRequester(searchFieldFocus),
                             )
+                            if (searchText.isNotEmpty()) {
+                                TvButton(stringResource(R.string.clear), false) {
+                                    searchText = ""
+                                    searchTerm = ""
+                                    searchSongs = emptyList()
+                                    searchFailed = false
+                                }
+                            }
                             TvButton(stringResource(R.string.search), false) { submitSearch() }
                         }
                         LazyColumn(
@@ -534,9 +691,34 @@ fun TvScreen(
                                     onAddToPlaylist = { addToPlaylistSong = song },
                                 )
                             }
-                            if (searchLoading) item { TvMessage(stringResource(R.string.tv_loading)) }
-                            if (searchFailed) item {
-                                TvButton(stringResource(R.string.retry), false) { searchReload++ }
+                            if (searchLoading) {
+                                item(key = "search_loading") {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.padding(12.dp),
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                                        Text(
+                                            text = stringResource(R.string.tv_loading),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                        )
+                                    }
+                                }
+                            }
+                            if (searchFailed) {
+                                item(key = "search_failed") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = tvLocalizedString(R.string.tv_search_failed, R.string.tv_search_failed_zh_tw),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                        )
+                                        TvButton(stringResource(R.string.retry), false) { searchReload++ }
+                                    }
+                                }
                             }
                             if (searchTerm.isNotBlank() && !searchLoading && !searchFailed && searchSongs.isEmpty()) {
                                 item { TvMessage(stringResource(R.string.tv_no_results)) }
@@ -545,11 +727,48 @@ fun TvScreen(
                     }
                 }
                 TvPage.QUEUE -> {
+                    val removeLabel = tvLocalizedString(R.string.tv_remove_song, R.string.tv_remove_song_zh_tw)
+                    val repeatLabel = when (repeatMode) {
+                        Player.REPEAT_MODE_ALL -> tvLocalizedString(R.string.tv_repeat_all, R.string.tv_repeat_all_zh_tw)
+                        Player.REPEAT_MODE_ONE -> tvLocalizedString(R.string.tv_repeat_one, R.string.tv_repeat_one_zh_tw)
+                        else -> tvLocalizedString(R.string.tv_repeat_off, R.string.tv_repeat_off_zh_tw)
+                    }
                     LazyColumn(
                         modifier = Modifier.weight(1f).fillMaxSize(),
+                        state = queueListState,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        item { TvHeading(stringResource(R.string.queue)) }
+                        item(key = "queue_heading") { TvHeading(stringResource(R.string.queue)) }
+                        if (queueWindows.isNotEmpty()) {
+                            item(key = "queue_controls") {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                ) {
+                                    TvButton(
+                                        text = tvLocalizedString(R.string.tv_shuffle, R.string.tv_shuffle_zh_tw),
+                                        selected = shuffleEnabled,
+                                        enabled = ready,
+                                    ) {
+                                        val player = playerConnection?.player ?: return@TvButton
+                                        player.shuffleModeEnabled = !player.shuffleModeEnabled
+                                    }
+                                    TvButton(
+                                        text = repeatLabel,
+                                        selected = repeatMode != Player.REPEAT_MODE_OFF,
+                                        enabled = ready,
+                                    ) {
+                                        val player = playerConnection?.player ?: return@TvButton
+                                        player.repeatMode = when (player.repeatMode) {
+                                            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                                            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                                            else -> Player.REPEAT_MODE_OFF
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (queueWindows.isEmpty()) item { TvMessage(stringResource(R.string.tv_empty_queue)) }
                         itemsIndexed(queueWindows, key = { index, window -> "${index}_${window.mediaItem.mediaId}" }) { index, window ->
                             val item = window.mediaItem
@@ -568,7 +787,21 @@ fun TvScreen(
                                     player.seekTo(actualIndex, 0L)
                                     playerConnection.play()
                                 },
-                            )
+                            ) {
+                                if (index != currentQueueIndex) {
+                                    TvRowIconButton(
+                                        icon = R.drawable.remove,
+                                        description = removeLabel,
+                                    ) {
+                                        val player = playerConnection?.player ?: return@TvRowIconButton
+                                        val timeline = player.currentTimeline
+                                        val actualIndex = (0 until timeline.windowCount).firstOrNull {
+                                            timeline.getWindow(it, Timeline.Window()).uid == window.uid
+                                        } ?: return@TvRowIconButton
+                                        player.removeMediaItem(actualIndex)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -643,37 +876,88 @@ fun TvScreen(
         }
 
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                metadata?.thumbnailUrl?.let { TvArtwork(it.resize(144, 144), 64.dp) }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = metadata?.title ?: stringResource(R.string.tv_nothing_playing),
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = metadata?.artists?.joinToString { it.name }.orEmpty(),
-                        style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (metadata != null) {
+                    LinearProgressIndicator(
+                        progress = { playbackProgress },
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
                     )
                 }
-                TvButton(stringResource(R.string.previous), false, enabled = ready) {
-                    playerConnection?.seekToPrevious()
-                }
-                val playLabel = tvLocalizedString(R.string.tv_play, R.string.tv_play_zh_tw)
-                val pauseLabel = tvLocalizedString(R.string.tv_pause, R.string.tv_pause_zh_tw)
-                TvButton(if (playing) pauseLabel else playLabel, false, enabled = ready) {
-                    playerConnection?.togglePlayPause()
-                }
-                TvButton(stringResource(R.string.next), false, enabled = ready) {
-                    playerConnection?.seekToNext()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = TV_OVERSCAN_HORIZONTAL,
+                            end = TV_OVERSCAN_HORIZONTAL,
+                            top = 14.dp,
+                            bottom = TV_OVERSCAN_VERTICAL,
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TvArtwork(metadata?.thumbnailUrl?.resize(144, 144), 64.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = metadata?.title ?: stringResource(R.string.tv_nothing_playing),
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = metadata?.artists?.joinToString { it.name }.orEmpty(),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TvButton(stringResource(R.string.previous), false, enabled = ready) {
+                        playerConnection?.seekToPrevious()
+                    }
+                    val playLabel = tvLocalizedString(R.string.tv_play, R.string.tv_play_zh_tw)
+                    val pauseLabel = tvLocalizedString(R.string.tv_pause, R.string.tv_pause_zh_tw)
+                    TvButton(if (playing) pauseLabel else playLabel, false, enabled = ready) {
+                        playerConnection?.togglePlayPause()
+                    }
+                    TvButton(stringResource(R.string.next), false, enabled = ready) {
+                        playerConnection?.seekToNext()
+                    }
                 }
             }
+        }
+
+        if (confirmExit) {
+            val cancelFocus = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                runCatching { cancelFocus.requestFocus() }
+            }
+            AlertDialog(
+                onDismissRequest = { confirmExit = false },
+                title = { Text(tvLocalizedString(R.string.tv_stop_and_exit, R.string.tv_stop_and_exit_zh_tw)) },
+                text = { Text(tvLocalizedString(R.string.tv_stop_and_exit_confirm, R.string.tv_stop_and_exit_confirm_zh_tw)) },
+                confirmButton = {
+                    Button(
+                        onClick = { confirmExit = false; onExitApp() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        modifier = Modifier.heightIn(min = 52.dp).tvFocusRing(),
+                    ) {
+                        Text(tvLocalizedString(R.string.tv_stop_and_exit, R.string.tv_stop_and_exit_zh_tw))
+                    }
+                },
+                dismissButton = {
+                    OutlinedButton(
+                        onClick = { confirmExit = false },
+                        modifier = Modifier.heightIn(min = 52.dp).focusRequester(cancelFocus).tvFocusRing(),
+                    ) {
+                        Text(stringResource(R.string.photo_frame_cancel))
+                    }
+                },
+            )
         }
 
         addToPlaylistSong?.let { song ->
@@ -823,6 +1107,53 @@ internal fun TvButton(
         ),
     ) {
         Text(text = text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun TvCarouselCard(
+    title: String,
+    subtitle: String,
+    thumbnailUrl: String?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .width(188.dp)
+            .onFocusChanged { focused = it.isFocused },
+        shape = RoundedCornerShape(14.dp),
+        color = if (focused) colors.primaryContainer else colors.surfaceContainer,
+        border = if (focused) BorderStroke(3.dp, colors.onSurface) else null,
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TvArtwork(thumbnailUrl, 164.dp)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
+                color = if (focused) colors.onPrimaryContainer else colors.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.heightIn(min = 44.dp),
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (focused) colors.onPrimaryContainer.copy(alpha = 0.85f) else colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 

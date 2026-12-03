@@ -207,11 +207,11 @@ fun TvUpdatePage(
     var entryFocusLanded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         state.refreshInstallPermission(context)
-        checkButtonFocus.requestFocus()
+        runCatching { checkButtonFocus.requestFocus() }
     }
     LaunchedEffect(state.isChecking, state.isDownloading) {
         if (!entryFocusLanded && !state.isChecking && !state.isDownloading) {
-            checkButtonFocus.requestFocus()
+            runCatching { checkButtonFocus.requestFocus() }
         }
     }
     // When a check reveals an update, move focus to the download button so the
@@ -226,7 +226,7 @@ fun TvUpdatePage(
             if (!downloadSteered) {
                 downloadSteered = true
                 installSteered = false
-                actionButtonFocus.requestFocus()
+                runCatching { actionButtonFocus.requestFocus() }
             }
         } else {
             downloadSteered = false
@@ -236,7 +236,7 @@ fun TvUpdatePage(
         if (showInstallAction && !state.isDownloading) {
             if (!installSteered) {
                 installSteered = true
-                actionButtonFocus.requestFocus()
+                runCatching { actionButtonFocus.requestFocus() }
             }
         } else {
             installSteered = false
@@ -278,7 +278,16 @@ fun TvUpdatePage(
             item { TvMessage(tvLocalizedString(R.string.tv_update_checking, R.string.tv_update_checking_zh_tw)) }
         }
 
-        state.checkError?.let { item { TvMessage(it) } }
+        state.checkError?.let {
+            item {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
 
         if (!state.isChecking && !state.hasUpdate && state.latestVersion != null && state.checkError == null) {
             item { TvMessage(tvLocalizedString(R.string.tv_update_up_to_date, R.string.tv_update_up_to_date_zh_tw)) }
@@ -317,15 +326,30 @@ fun TvUpdatePage(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    LinearProgressIndicator(
-                        progress = { state.progress },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    )
+                    if (state.isDownloading && state.progress <= 0f) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { state.progress },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        )
+                    }
                 }
             }
         }
 
-        state.downloadError?.let { item { TvMessage(it) } }
+        state.downloadError?.let {
+            item {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
 
         if (state.downloadedFile != null && !state.isDownloading) {
             item { TvMessage(tvLocalizedString(R.string.tv_update_downloaded, R.string.tv_update_downloaded_zh_tw)) }
@@ -402,13 +426,21 @@ fun TvUpdatePage(
                 ) { state.showChangelog = !state.showChangelog }
             }
             if (state.showChangelog) {
-                item {
-                    Text(
-                        text = state.changelog!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(8.dp),
-                    )
+                val paragraphs = state.changelog!!.lines().filter { it.isNotBlank() }
+                items(paragraphs.size, key = { "changelog_$it" }) { idx ->
+                    Surface(
+                        onClick = {},
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth().tvFocusRing(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
+                    ) {
+                        Text(
+                            text = paragraphs[idx],
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             }
         }

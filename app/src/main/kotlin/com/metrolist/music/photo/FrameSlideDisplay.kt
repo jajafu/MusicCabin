@@ -1,6 +1,7 @@
 package com.metrolist.music.photo
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import coil3.BitmapImage
 import coil3.compose.asPainter
 
@@ -46,7 +48,10 @@ internal fun FrameSlideDisplay(
         return
     }
     if (isLandscape) {
-        Row(modifier.fillMaxSize()) {
+        Row(
+            modifier = modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             images.forEach { frame ->
                 Image(
                     painter = remember(frame.image) { frame.image.asPainter(context) },
@@ -57,7 +62,10 @@ internal fun FrameSlideDisplay(
             }
         }
     } else {
-        Column(modifier.fillMaxSize()) {
+        Column(
+            modifier = modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             images.forEach { frame ->
                 Image(
                     painter = remember(frame.image) { frame.image.asPainter(context) },

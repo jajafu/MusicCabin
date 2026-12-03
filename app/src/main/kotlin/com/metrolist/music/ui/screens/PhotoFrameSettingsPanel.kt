@@ -1,6 +1,10 @@
 package com.metrolist.music.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +54,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.photo.FrameCatalogState
 import com.metrolist.music.photo.FrameError
@@ -91,31 +96,78 @@ internal fun PhotoFrameSettingsPanel(
         state.photos.count { !FramePhotoReceiver.isImportedUri(context, it.uri) }
     }
     val enabled = state.initialized && !busy
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 500
+    val copiedLabel = frameTransferString(R.string.frame_transfer_copied, R.string.frame_transfer_copied_zh_tw)
+    val tapCopyLabel = frameTransferString(R.string.frame_transfer_tap_copy, R.string.frame_transfer_tap_copy_zh_tw)
     val vocalReduction by VocalReductionController.enabled.collectAsStateWithLifecycle()
+    val isMonoInput by VocalReductionController.monoInput.collectAsStateWithLifecycle()
+    val isCasting = LocalPlayerConnection.current?.service?.castConnectionHandler?.isCasting?.collectAsStateWithLifecycle()?.value == true
+    val vocalDescription = when {
+        isCasting -> frameTransferString(R.string.photo_frame_vocal_reduction_cast_hint, R.string.photo_frame_vocal_reduction_cast_hint_zh_tw)
+        isMonoInput -> frameTransferString(R.string.photo_frame_vocal_reduction_mono_hint, R.string.photo_frame_vocal_reduction_mono_hint_zh_tw)
+        else -> frameTransferString(R.string.photo_frame_vocal_reduction_desc, R.string.photo_frame_vocal_reduction_desc_zh_tw)
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.photo_frame),
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                    Icon(painterResource(R.drawable.close), stringResource(R.string.close))
+                }
+            }
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
             item {
-                Text(stringResource(R.string.photo_frame), style = MaterialTheme.typography.headlineSmall)
-                Text(frameTransferString(R.string.frame_transfer_intro, R.string.frame_transfer_intro_zh_tw),
-                    style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    frameTransferString(R.string.frame_transfer_intro, R.string.frame_transfer_intro_zh_tw),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             item {
-                Button(onClick = onBrowsePhotos, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.photo_browser_browse_device))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = onBrowsePhotos,
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Text(stringResource(R.string.photo_browser_browse_device))
+                    }
+                    if (state.sources.isEmpty()) {
+                        Text(
+                            stringResource(R.string.photo_frame_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
-                if (state.sources.isEmpty()) Text(stringResource(R.string.photo_frame_empty))
             }
             item {
-                Button(onClick = { transferOpen = !transferOpen }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { transferOpen = !transferOpen },
+                    enabled = enabled,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
                     Text(frameTransferString(R.string.tv_photo_pair_title, R.string.tv_photo_pair_title_zh_tw))
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        painterResource(if (transferOpen) R.drawable.expand_less else R.drawable.expand_more),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
             if (transferOpen) {
@@ -127,8 +179,29 @@ internal fun PhotoFrameSettingsPanel(
                                 FramePhotoQrCode(transfer.url,
                                     frameTransferString(R.string.frame_transfer_qr_hint, R.string.frame_transfer_qr_hint_zh_tw))
                             }
-                            Text(frameTransferString(R.string.tv_photo_pair_address, R.string.tv_photo_pair_address_zh_tw,
-                                transfer.url), color = MaterialTheme.colorScheme.primary)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClickLabel = tapCopyLabel) {
+                                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                        clipboard?.setPrimaryClip(ClipData.newPlainText("MusicCabin", transfer.url))
+                                        Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    frameTransferString(R.string.tv_photo_pair_address, R.string.tv_photo_pair_address_zh_tw, transfer.url),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    tapCopyLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         } else Text(frameTransferString(
                             if (transfer.error) R.string.frame_transfer_error else R.string.tv_photo_pair_waiting,
                             if (transfer.error) R.string.frame_transfer_error_zh_tw else R.string.tv_photo_pair_waiting_zh_tw,
@@ -137,11 +210,15 @@ internal fun PhotoFrameSettingsPanel(
                             transfer.count))
                         Text(frameTransferString(R.string.frame_transfer_stored, R.string.frame_transfer_stored_zh_tw,
                             receivedCount))
+                        val canClearReceived = enabled && receivedCount > 0
                         OutlinedButton(
                             onClick = { confirmClearReceived = true },
-                            enabled = enabled && receivedCount > 0,
+                            enabled = canClearReceived,
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                            border = BorderStroke(
+                                1.dp,
+                                if (canClearReceived) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                            ),
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(frameTransferString(R.string.tv_photo_pair_clear, R.string.tv_photo_pair_clear_zh_tw))
@@ -179,62 +256,88 @@ internal fun PhotoFrameSettingsPanel(
                         Material3SettingsItem(
                             title = { Text(stringResource(R.string.photo_frame_fill)) },
                             description = { Text(stringResource(R.string.photo_frame_fill_desc)) },
+                            enabled = enabled,
+                            onClick = { onSettings(state.settings.copy(crop = !state.settings.crop)) },
                             trailingContent = {
                                 FrameSettingSwitch(R.string.photo_frame_fill, state.settings.crop, enabled) { onSettings(state.settings.copy(crop = it)) }
                             },
                         ),
                         Material3SettingsItem(
                             title = { Text(stringResource(R.string.photo_frame_clock)) },
+                            enabled = enabled,
+                            onClick = { onSettings(state.settings.copy(showClock = !state.settings.showClock)) },
                             trailingContent = {
                                 FrameSettingSwitch(R.string.photo_frame_clock, state.settings.showClock, enabled) { onSettings(state.settings.copy(showClock = it)) }
                             },
                         ),
                         Material3SettingsItem(
                             title = { Text(stringResource(R.string.photo_frame_song_info)) },
+                            enabled = enabled,
+                            onClick = { onSettings(state.settings.copy(showSongInfo = !state.settings.showSongInfo)) },
                             trailingContent = {
                                 FrameSettingSwitch(R.string.photo_frame_song_info, state.settings.showSongInfo, enabled) { onSettings(state.settings.copy(showSongInfo = it)) }
                             },
                         ),
                         Material3SettingsItem(
                             title = { Text(stringResource(R.string.photo_frame_lyrics)) },
+                            enabled = enabled,
+                            onClick = { onSettings(state.settings.copy(showLyrics = !state.settings.showLyrics)) },
                             trailingContent = {
                                 FrameSettingSwitch(R.string.photo_frame_lyrics, state.settings.showLyrics, enabled) { onSettings(state.settings.copy(showLyrics = it)) }
                             },
                         ),
                         Material3SettingsItem(
                             title = { Text(frameTransferString(R.string.photo_frame_s2t, R.string.photo_frame_s2t_zh_tw)) },
+                            enabled = enabled && state.settings.showLyrics,
+                            onClick = { onSettings(state.settings.copy(s2tEnabled = !state.settings.s2tEnabled)) },
                             trailingContent = {
-                                FrameSettingSwitch(frameTransferString(R.string.photo_frame_s2t, R.string.photo_frame_s2t_zh_tw), state.settings.s2tEnabled, enabled) { onSettings(state.settings.copy(s2tEnabled = it)) }
+                                FrameSettingSwitch(
+                                    frameTransferString(R.string.photo_frame_s2t, R.string.photo_frame_s2t_zh_tw),
+                                    state.settings.s2tEnabled,
+                                    enabled && state.settings.showLyrics,
+                                ) { onSettings(state.settings.copy(s2tEnabled = it)) }
                             },
                         ),
                         Material3SettingsItem(
                             title = { Text(frameTransferString(R.string.photo_frame_vocal_reduction, R.string.photo_frame_vocal_reduction_zh_tw)) },
+                            description = { Text(vocalDescription) },
+                            enabled = !isCasting,
+                            onClick = { VocalReductionController.toggle() },
                             trailingContent = {
                                 FrameSettingSwitch(
                                     frameTransferString(R.string.photo_frame_vocal_reduction, R.string.photo_frame_vocal_reduction_zh_tw),
                                     vocalReduction,
-                                    enabled,
-                                ) { VocalReductionController.enabled.value = it }
+                                    !isCasting,
+                                ) { VocalReductionController.setEnabled(it) }
                             },
                         ),
                     ),
                 )
             }
             item {
-                Text(frameTransferString(R.string.frame_transfer_local_count, R.string.frame_transfer_local_count_zh_tw,
-                    localPhotoCount), style = MaterialTheme.typography.titleMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onRescan, enabled = enabled && localSources.isNotEmpty(), modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.photo_frame_rescan))
-                    }
-                    OutlinedButton(
-                        onClick = { confirmClear = true },
-                        enabled = enabled && state.sources.isNotEmpty(),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
-                        modifier = Modifier.heightIn(min = 48.dp),
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(frameTransferString(R.string.frame_transfer_local_count, R.string.frame_transfer_local_count_zh_tw,
+                        localPhotoCount), style = MaterialTheme.typography.titleMedium)
+                    val canClearAll = enabled && state.sources.isNotEmpty()
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(frameTransferString(R.string.frame_transfer_clear_all, R.string.frame_transfer_clear_all_zh_tw))
+                        OutlinedButton(onClick = onRescan, enabled = enabled && localSources.isNotEmpty(), modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text(stringResource(R.string.photo_frame_rescan))
+                        }
+                        OutlinedButton(
+                            onClick = { confirmClear = true },
+                            enabled = canClearAll,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            border = BorderStroke(
+                                1.dp,
+                                if (canClearAll) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(frameTransferString(R.string.frame_transfer_clear_all, R.string.frame_transfer_clear_all_zh_tw))
+                        }
                     }
                 }
             }
@@ -251,14 +354,16 @@ internal fun PhotoFrameSettingsPanel(
                 )
             }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Button(
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).heightIn(min = 56.dp),
-            ) {
-                Icon(painterResource(R.drawable.check), null, Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.photo_frame_done))
+            if (!compactHeight) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).heightIn(min = 56.dp),
+                ) {
+                    Icon(painterResource(R.drawable.check), null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.photo_frame_done))
+                }
             }
         }
     }
@@ -335,13 +440,21 @@ private fun FrameIntervalSlider(
     val valueLabel = stringResource(R.string.photo_frame_seconds, selectedInterval)
 
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, Modifier.weight(1f))
             Text(valueLabel, style = MaterialTheme.typography.bodyMedium)
         }
         Slider(
             value = sliderPosition,
-            onValueChange = { sliderPosition = it },
+            onValueChange = { next ->
+                sliderPosition = next
+                val nextInterval = FrameIntervals[next.roundToInt().coerceIn(FrameIntervals.indices)]
+                if (nextInterval != intervalSeconds) onIntervalChange(nextInterval)
+            },
             onValueChangeFinished = {
                 if (selectedInterval != intervalSeconds) onIntervalChange(selectedInterval)
             },

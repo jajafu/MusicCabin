@@ -32,8 +32,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,40 +72,31 @@ const val FRAME_TEXT_BASELINE_SCALE = 1f
 /** Phone-size lyric scale relative to the Material typography base. */
 const val FRAME_LYRICS_BASELINE_SCALE = 1f
 
-/**
- * Phone-size scale for the control row. Buttons are 40dp (80dp at 2x uiScale)
- * with 32dp glyphs; the tighter padding keeps the icon strip compact while
- * the scaled-up size on head units and TVs stays an easy touch target.
- */
-const val FRAME_ICON_BUTTON_BASELINE_DP = 40f
-const val FRAME_ICON_BASELINE_DP = 32f
+/** Phone-size scale for the control row: meets Android 48dp minimum touch targets. */
+const val FRAME_ICON_BUTTON_BASELINE_DP = 48f
+const val FRAME_ICON_BASELINE_DP = 28f
 
-/**
- * Horizontal gap between control-row icons. Tightened from the previous 8dp
- * so the icon strip fits in one row at 1x.
- */
-const val FRAME_ICON_SPACING_DP = 3f
+/** Horizontal gap between control-row icons (meets 8dp touch spacing guidance). */
+const val FRAME_ICON_SPACING_DP = 8f
 
-/**
- * Vertical gap between the information row (clock/song/artist) and the control row.
- */
-const val FRAME_ROW_SPACING_DP = 2.5f
+/** Vertical gap between the information row (clock/song/artist) and the control row. */
+const val FRAME_ROW_SPACING_DP = 8f
 
 /** No vertical lift: control glyphs stay centered in their touch targets. */
 const val FRAME_CONTROL_ICON_LIFT_DP = 0f
 
 /**
  * Alpha for the previous/next lyric lines relative to the current line color.
- * Matches the lyrics page dimming, fixed at 40%.
+ * Kept high enough to remain readable over bright photos on top of the bottom scrim.
  */
-const val FRAME_LYRICS_SIDE_ALPHA = 0.4f
+const val FRAME_LYRICS_SIDE_ALPHA = 0.68f
 
 /**
  * Alpha for the not-yet-sung part of the frame's current line. Sung words
  * render at full [textColor]; without dimming the unsung part the KTV sweep
  * would be invisible.
  */
-const val FRAME_KTV_UNSUNG_ALPHA = 0.45f
+const val FRAME_KTV_UNSUNG_ALPHA = 0.62f
 
 /** Tight vertical gap between the previous/current/next lyric lines. */
 const val FRAME_LYRICS_LINE_SPACING_DP = 2f
@@ -119,6 +112,8 @@ fun BoxScope.FrameLyricsOverlay(
     modifier: Modifier = Modifier,
     uiScale: Float = rememberAdaptiveUiScale(),
     s2tEnabled: Boolean = false,
+    extraHorizontalPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    extraBottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     val connection = LocalPlayerConnection.current ?: return
     val context = LocalContext.current
@@ -264,50 +259,80 @@ fun BoxScope.FrameLyricsOverlay(
         nextEntry = lines.getOrNull(lineIndex + 1),
     )
     // 1x is the stock Material titleLarge size on a phone; grow it with the screen
-    // short edge, and never shrink a long line below that phone baseline.
-    val style = MaterialTheme.typography.titleLarge
-    val minFontSize = style.fontSize * FRAME_LYRICS_BASELINE_SCALE
-    val maxFontSize = minFontSize * uiScale
+    // short edge and allow slight shrinking on 1x phones so long lines don't clip abruptly.
+    val lyricShadow = remember {
+        Shadow(
+            color = Color.Black.copy(alpha = 0.85f),
+            offset = Offset(0f, 2f),
+            blurRadius = 6f,
+        )
+    }
+    val style = MaterialTheme.typography.titleLarge.copy(shadow = lyricShadow)
+    val baseFontSize = style.fontSize * FRAME_LYRICS_BASELINE_SCALE
+    val minFontSize = if (uiScale <= 1.05f) baseFontSize * 0.78f else baseFontSize
+    val maxFontSize = baseFontSize * uiScale
     val sideColor = textColor.copy(alpha = textColor.alpha * FRAME_LYRICS_SIDE_ALPHA)
+    val reducedMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
     Box(
         modifier = modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
+                    listOf(
+                        Color.Transparent,
+                        Color.Black.copy(alpha = 0.48f),
+                        Color.Black.copy(alpha = 0.78f),
+                    ),
                 ),
             )
             .windowInsetsPadding(
                 WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
             )
-            .padding(horizontal = 24.dp * uiScale, vertical = 6.dp * uiScale),
+            .padding(
+                start = 24.dp * uiScale + extraHorizontalPadding,
+                end = 24.dp * uiScale + extraHorizontalPadding,
+                top = 18.dp * uiScale,
+                bottom = 10.dp * uiScale + extraBottomPadding,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         AnimatedContent(
             targetState = window,
             transitionSpec = {
-                val movingUp = targetState.lineIndex >= initialState.lineIndex
-                if (movingUp) {
-                    (fadeIn(tween(FRAME_LYRICS_FADE_MS)) +
-                        slideInVertically(
-                            tween(FRAME_LYRICS_SLIDE_MS, easing = FastOutSlowInEasing),
-                        ) { fullHeight -> fullHeight / targetState.visibleLineCount }) togetherWith
-                        (fadeOut(tween(FRAME_LYRICS_FADE_MS)) +
-                            slideOutVertically(
-                                tween(FRAME_LYRICS_SLIDE_MS, easing = FastOutSlowInEasing),
-                            ) { fullHeight -> -fullHeight / initialState.visibleLineCount }) using
-                        SizeTransform(clip = false)
+                if (reducedMotion) {
+                    fadeIn(tween(0)) togetherWith fadeOut(tween(0)) using SizeTransform(clip = false)
                 } else {
-                    (fadeIn(tween(FRAME_LYRICS_FADE_MS)) +
-                        slideInVertically(
-                            tween(FRAME_LYRICS_SLIDE_MS, easing = FastOutSlowInEasing),
-                        ) { fullHeight -> -fullHeight / targetState.visibleLineCount }) togetherWith
-                        (fadeOut(tween(FRAME_LYRICS_FADE_MS)) +
-                            slideOutVertically(
+                    val movingUp = targetState.lineIndex >= initialState.lineIndex
+                    if (movingUp) {
+                        (fadeIn(tween(FRAME_LYRICS_FADE_MS)) +
+                            slideInVertically(
                                 tween(FRAME_LYRICS_SLIDE_MS, easing = FastOutSlowInEasing),
-                            ) { fullHeight -> fullHeight / initialState.visibleLineCount }) using
-                        SizeTransform(clip = false)
+                            ) { fullHeight -> fullHeight / targetState.visibleLineCount }) togetherWith
+                            (fadeOut(tween(FRAME_LYRICS_FADE_MS)) +
+                                slideOutVertically(
+                                    tween(FRAME_LYRICS_SLIDE_MS, easing = FastOutSlowInEasing),
+                                ) { fullHeight -> -fullHeight / initialState.visibleLineCount }) using
+                            SizeTransform(clip = false)
+                    } else {
+                        (fadeIn(tween(FRAME_LYRICS_FADE_MS)) +
+                            slideInVertically(
+                                tween(FRAME_LYRICS_SLIDE_MS, easing = FastOutSlowInEasing),
+                            ) { fullHeight -> -fullHeight / targetState.visibleLineCount }) togetherWith
+                            (fadeOut(tween(FRAME_LYRICS_FADE_MS)) +
+                                slideOutVertically(
+                                    tween(FRAME_LYRICS_SLIDE_MS, easing = FastOutSlowInEasing),
+                                ) { fullHeight -> fullHeight / initialState.visibleLineCount }) using
+                            SizeTransform(clip = false)
+                    }
                 }
             },
             label = "Photo frame lyrics",
@@ -332,11 +357,12 @@ fun BoxScope.FrameLyricsOverlay(
                 FrameKtvCurrentLine(
                     entry = lyricWindow.currentEntry,
                     lineEndMs = lyricWindow.nextEntry?.time,
-                    currentPositionMs = positionMs,
+                    positionProvider = { positionMs },
                     lyricsOffset = lyricsOffset,
                     textColor = textColor,
                     maxFontSize = maxFontSize,
                     textAlign = frameLyricsTextAlign(lyricWindow.currentEntry),
+                    shadow = lyricShadow,
                 )
                 val nextLine = lyricWindow.nextEntry?.text?.trim().orEmpty()
                 if (nextLine.isNotEmpty()) {
@@ -392,11 +418,12 @@ private const val FRAME_KTV_FALLBACK_MS = 3000L
 private fun FrameKtvCurrentLine(
     entry: LyricsEntry?,
     lineEndMs: Long?,
-    currentPositionMs: Long,
+    positionProvider: () -> Long,
     lyricsOffset: Long,
     textColor: Color,
     maxFontSize: androidx.compose.ui.unit.TextUnit,
     textAlign: TextAlign,
+    shadow: Shadow,
 ) {
     val connection = LocalPlayerConnection.current ?: return
     val item = entry ?: return
@@ -408,14 +435,15 @@ private fun FrameKtvCurrentLine(
         mainText = text,
         words = words,
         isActiveLine = true,
-        currentPositionState = currentPositionMs,
+        currentPositionState = positionProvider(),
         lyricsOffset = lyricsOffset,
         playerConnection = connection,
         lyricStyle = androidx.compose.ui.text.TextStyle(
             fontSize = maxFontSize,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
             textAlign = textAlign,
-            fontFamily = MaterialTheme.typography.bodyLarge.fontFamily,
+            fontFamily = MaterialTheme.typography.titleLarge.fontFamily,
+            shadow = shadow,
         ),
         lineColor = textColor,
         expressiveAccent = textColor,

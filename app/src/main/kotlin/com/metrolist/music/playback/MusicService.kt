@@ -999,14 +999,21 @@ class MusicService :
             }
         }
 
-        dataStore.data
-            .map { (it[SkipSilenceKey] ?: false) to (it[SkipSilenceInstantKey] ?: false) }
-            .distinctUntilChanged()
-            .collectLatest(scope) { (skipSilence, instantSkip) ->
+        combine(
+            dataStore.data
+                .map { (it[SkipSilenceKey] ?: false) to (it[SkipSilenceInstantKey] ?: false) }
+                .distinctUntilChanged(),
+            VocalReductionController.enabled,
+        ) { (skipSilencePref, instantSkip), vocalReductionEnabled ->
+            // Pause silence skipping while vocal reduction is active so a cappella
+            // vocal sections (cancelled to near-silence) are not skipped during KTV.
+            val effectiveSkipSilence = skipSilencePref && !vocalReductionEnabled
+            effectiveSkipSilence to (effectiveSkipSilence && instantSkip)
+        }.distinctUntilChanged()
+            .collectLatest(scope) { (skipSilence, enableInstant) ->
                 player.skipSilenceEnabled = skipSilence
                 secondaryPlayer?.skipSilenceEnabled = skipSilence
 
-                val enableInstant = skipSilence && instantSkip
                 instantSilenceSkipEnabled.value = enableInstant
 
                 playerSilenceProcessors.values.forEach { processor ->
@@ -1047,9 +1054,11 @@ class MusicService :
         combine(
             dataStore.data.map { it[AudioOffload] ?: false },
             dataStore.data.map { it[CrossfadeEnabledKey] ?: false },
-        ) { offloadPref, crossfadeEnabled ->
-            // Force disable offload if crossfade is enabled to prevent volume ramp issues
-            if (crossfadeEnabled) false else offloadPref
+            VocalReductionController.enabled,
+        ) { offloadPref, crossfadeEnabled, vocalReductionEnabled ->
+            // Force disable offload if crossfade or vocal reduction is active:
+            // hardware offload bypasses volume ramps and local PCM AudioProcessors.
+            if (crossfadeEnabled || vocalReductionEnabled) false else offloadPref
         }.distinctUntilChanged()
             .collectLatest(scope) { useOffload ->
                 cachedAudioOffload = useOffload
@@ -1471,8 +1480,16 @@ class MusicService :
         }
         val eqProcessor = CustomEqualizerAudioProcessor()
         equalizerService.addAudioProcessor(eqProcessor)
-        val vocalProcessor = VocalReductionAudioProcessor().also {
-            it.setEnabled(VocalReductionController.enabled.value)
+        val vocalReductionEnabled = VocalReductionController.enabled.value
+        var vocalSourcePlayer: ExoPlayer? = null
+        val vocalProcessor = VocalReductionAudioProcessor(
+            onInputChannelCountChanged = { channels ->
+                if (::player.isInitialized && vocalSourcePlayer != null && vocalSourcePlayer === this@MusicService.player) {
+                    VocalReductionController.setMonoInput(channels == 1)
+                }
+            },
+        ).also {
+            it.setEnabled(vocalReductionEnabled)
         }
 
         var silenceSourcePlayer: ExoPlayer? = null
@@ -1480,7 +1497,7 @@ class MusicService :
             silenceSourcePlayer?.let(::handleLongSilenceDetected)
         }
 
-        val skipSilence = effectivePrefs?.get(SkipSilenceKey) ?: false
+        val skipSilence = (effectivePrefs?.get(SkipSilenceKey) ?: false) && !vocalReductionEnabled
         val instantSkip = effectivePrefs?.get(SkipSilenceInstantKey) ?: false
         silenceProcessor.instantModeEnabled = skipSilence && instantSkip
         val useAudioTrackPlaybackParams =
@@ -1521,6 +1538,7 @@ class MusicService :
                 .setSeekForwardIncrementMs(5000)
                 .setDeviceVolumeControlEnabled(true)
                 .build()
+        vocalSourcePlayer = player
         silenceSourcePlayer = player
 
         playerNormalizationProcessors[player] = normalizationProcessor
@@ -1529,7 +1547,7 @@ class MusicService :
 
         val offload = effectivePrefs?.get(AudioOffload) ?: false
         val crossfade = effectivePrefs?.get(CrossfadeEnabledKey) ?: false
-        player.setOffloadEnabled(if (crossfade) false else offload)
+        player.setOffloadEnabled(if (crossfade || vocalReductionEnabled) false else offload)
         player.skipSilenceEnabled = skipSilence
         player.addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
 
@@ -4800,9 +4818,9 @@ class MusicService :
                 DefaultAudioSink.DefaultAudioProcessorChain(
                     arrayOf(
                         normalizationProcessor,
-                        eqProcessor,
-                        vocalProcessor,
                         silenceProcessor,
+                        vocalProcessor,
+                        eqProcessor,
                     ),
                     SilenceSkippingAudioProcessor(2_000_000, 20_000, 256),
                     SonicAudioProcessor(),
@@ -5065,6 +5083,7 @@ class MusicService :
         playerNormalizationProcessors.remove(player)
         playerVocalReductionProcessors.remove(player)
         playerSilenceProcessors.remove(player)
+        VocalReductionController.setMonoInput(false)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         player.release()
@@ -5075,6 +5094,9 @@ class MusicService :
     override fun onBind(intent: Intent?) = super.onBind(intent) ?: binder
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        // Photo frame UI is gone once the task is cleared; end any active vocal
+        // reduction session even when background playback continues.
+        VocalReductionController.endSession()
         if (cachedPreference(StopMusicOnTaskClearKey, false)) {
             if (!::player.isInitialized) {
                 stopSelf()
@@ -5676,6 +5698,9 @@ class MusicService :
         player = nextPlayer
         _playerFlow.value = player
         secondaryPlayer = null
+        VocalReductionController.setMonoInput(
+            playerVocalReductionProcessors[player]?.inputChannelCount == 1,
+        )
 
         // Do not persist the retired player's temporary repeat-off state.
         fadingPlayer?.removeListener(this)
@@ -5794,6 +5819,7 @@ class MusicService :
         const val PLAYLIST = "playlist"
         const val YOUTUBE_PLAYLIST = "youtube_playlist"
         const val SEARCH = "search"
+        const val VOICE_PLAY = "voice_play"
         const val PINNED = "pinned"
         const val SHUFFLE_ACTION = "__shuffle__"
 

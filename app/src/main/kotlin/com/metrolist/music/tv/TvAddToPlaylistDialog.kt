@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -25,14 +27,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.db.MusicDatabase
@@ -57,15 +62,29 @@ fun TvAddToPlaylistDialog(
     var creating by remember { mutableStateOf(false) }
     val nameFocus = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
-        nameFocus.requestFocus()
+    val submitCreate = {
+        if (newName.isNotBlank() && !creating) {
+            creating = true
+            tvCreatePlaylistWithSong(scope, database, syncUtils, newName, song) {
+                creating = false
+                onDismiss()
+            }
+        }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { nameFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
             Column(
-                modifier = Modifier.width(560.dp).padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.width(560.dp).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
                     text = tvLocalizedString(
@@ -98,6 +117,8 @@ fun TvAddToPlaylistDialog(
                             )
                         },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitCreate() }),
                         modifier = Modifier.weight(1f).focusRequester(nameFocus),
                     )
                     TvButton(
@@ -108,46 +129,53 @@ fun TvAddToPlaylistDialog(
                         selected = false,
                         enabled = newName.isNotBlank() && !creating,
                     ) {
-                        creating = true
-                        tvCreatePlaylistWithSong(scope, database, syncUtils, newName, song) {
-                            creating = false
-                            onDismiss()
-                        }
+                        submitCreate()
                     }
                 }
                 Text(
                     text = tvLocalizedString(
-                        com.metrolist.music.R.string.tv_new_playlist,
-                        com.metrolist.music.R.string.tv_new_playlist_zh_tw,
+                        com.metrolist.music.R.string.tv_existing_playlists,
+                        com.metrolist.music.R.string.tv_existing_playlists_zh_tw,
                     ),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(playlists, key = { it.id }) { playlist ->
-                        TvPlaylistRow(
-                            title = playlist.title,
-                            subtitle =
-                                playlist.songCount
-                                    .takeIf { it > 0 }
-                                    ?.let {
-                                        tvLocalizedString(
-                                            com.metrolist.music.R.string.tv_songs_count,
-                                            com.metrolist.music.R.string.tv_songs_count_zh_tw,
-                                            it,
-                                        )
-                                    }.orEmpty(),
-                            thumbnailUrl = playlist.thumbnails.firstOrNull(),
-                            bookmarked = null,
-                            bookmarkLabel = "",
-                            onOpen = {
-                                tvAddSongToPlaylist(scope, database, syncUtils, song, playlist.id)
-                                onDismiss()
-                            },
-                        )
+                if (playlists.isEmpty()) {
+                    Text(
+                        text = tvLocalizedString(
+                            com.metrolist.music.R.string.tv_no_editable_playlists,
+                            com.metrolist.music.R.string.tv_no_editable_playlists_zh_tw,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 210.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(playlists, key = { it.id }) { playlist ->
+                            TvPlaylistRow(
+                                title = playlist.title,
+                                subtitle =
+                                    playlist.songCount
+                                        .takeIf { it > 0 }
+                                        ?.let {
+                                            tvLocalizedString(
+                                                com.metrolist.music.R.string.tv_songs_count,
+                                                com.metrolist.music.R.string.tv_songs_count_zh_tw,
+                                                it,
+                                            )
+                                        }.orEmpty(),
+                                thumbnailUrl = playlist.thumbnails.firstOrNull(),
+                                bookmarked = null,
+                                bookmarkLabel = "",
+                                onOpen = {
+                                    tvAddSongToPlaylist(scope, database, syncUtils, song, playlist.id)
+                                    onDismiss()
+                                },
+                            )
+                        }
                     }
                 }
                 TvButton(

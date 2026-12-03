@@ -35,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.composed
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -67,7 +69,8 @@ import kotlinx.coroutines.launch
  * YouTube titles.
  */
 private fun Modifier.tvPickerFocus(): Modifier = composed {
-    val tvMode = isAndroidTv(LocalContext.current)
+    val context = LocalContext.current
+    val tvMode = remember(context) { isAndroidTv(context) }
     var focused by remember { mutableStateOf(false) }
     this.onFocusChanged { focused = it.isFocused }
         .then(if (tvMode && focused) Modifier.border(3.dp, Color.White, RoundedCornerShape(12.dp)) else Modifier)
@@ -169,6 +172,14 @@ fun FrameLyricsSourcePicker(
     var expandedItemIndex by rememberSaveable {
         mutableIntStateOf(-1)
     }
+    val tvMode = remember(context) { isAndroidTv(context) }
+    val adjustButtonFocus = remember { FocusRequester() }
+    LaunchedEffect(tvMode) {
+        if (tvMode) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { adjustButtonFocus.requestFocus() }
+        }
+    }
 
     ListDialog(
         onDismiss = {
@@ -191,7 +202,7 @@ fun FrameLyricsSourcePicker(
                 )
                 Button(
                     onClick = { showAdjust = true },
-                    modifier = Modifier.heightIn(min = 48.dp).tvPickerFocus(),
+                    modifier = Modifier.heightIn(min = 48.dp).focusRequester(adjustButtonFocus).tvPickerFocus(),
                 ) {
                     Text(stringResource(R.string.adjust_lyrics_search))
                 }
@@ -241,15 +252,15 @@ fun FrameLyricsSourcePicker(
                     ) {
                         Text(
                             text = result.providerName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
                         if (result.lyrics.startsWith("[")) {
                             Icon(
                                 painter = painterResource(R.drawable.sync),
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier =
                                     Modifier
                                         .padding(start = 4.dp)
@@ -267,7 +278,9 @@ fun FrameLyricsSourcePicker(
                 ) {
                     Icon(
                         painter = painterResource(if (index == expandedItemIndex) R.drawable.expand_less else R.drawable.expand_more),
-                        contentDescription = null,
+                        contentDescription = stringResource(
+                            if (index == expandedItemIndex) R.string.close else R.string.more_options,
+                        ),
                     )
                 }
             }

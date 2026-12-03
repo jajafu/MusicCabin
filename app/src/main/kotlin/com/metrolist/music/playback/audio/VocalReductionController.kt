@@ -6,6 +6,8 @@
 package com.metrolist.music.playback.audio
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Process-wide vocal reduction state.
@@ -18,15 +20,33 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * that shows the toggle.
  */
 object VocalReductionController {
-    val enabled = MutableStateFlow(false)
+    private val _enabled = MutableStateFlow(false)
+    val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+
+    private val _monoInput = MutableStateFlow(false)
+    val monoInput: StateFlow<Boolean> = _monoInput.asStateFlow()
+
+    fun setEnabled(enabled: Boolean) {
+        _enabled.value = enabled
+    }
+
+    fun toggle(): Boolean {
+        val next = !_enabled.value
+        _enabled.value = next
+        return next
+    }
+
+    fun setMonoInput(mono: Boolean) {
+        _monoInput.value = mono
+    }
 
     /**
-     * End the vocal reduction session. Every frame screen calls this exactly
-     * once on the exit path that owns it (view model cleared for the
-     * navigation-scoped frames, composable disposed for the TV frame), so the
-     * semantics stay in one place.
+     * End the vocal reduction session. Every frame screen calls this once on
+     * the exit path that owns it (view model cleared for navigation-scoped
+     * frames, composable disposed for the TV frame, or service task clear), so
+     * the semantics stay in one place.
      */
     fun endSession() {
-        enabled.value = false
+        _enabled.value = false
     }
 }

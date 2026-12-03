@@ -88,6 +88,14 @@ class DriveProbeController<P>(
         }
     }
 
+    fun enableAndConnect(ui: DriveAuthorizationUi) {
+        if (!available || !state.value.initialized || state.value.busy) return
+        if (!state.value.enabled) {
+            mutableState.value = state.value.copy(enabled = true, error = null)
+        }
+        connect(ui)
+    }
+
     fun connect(ui: DriveAuthorizationUi, startSavedPlayback: Boolean = false) {
         if (!canStart(requireConnection = false)) return
         runOperation {
@@ -194,6 +202,23 @@ class DriveProbeController<P>(
 
     fun reportStorageError() {
         mutableState.value = state.value.copy(error = DriveException(DriveFailure.STORAGE))
+    }
+
+    fun cancelOperation() {
+        if (!state.value.busy) return
+        if (!state.value.connected) {
+            stop()
+            return
+        }
+        generation++
+        operation?.cancel()
+        operation = null
+        mutableState.value = state.value.copy(
+            busy = false,
+            awaitingConsent = false,
+            progress = 0,
+            stage = DriveProbeStage.CONNECTED,
+        )
     }
 
     fun stop() {

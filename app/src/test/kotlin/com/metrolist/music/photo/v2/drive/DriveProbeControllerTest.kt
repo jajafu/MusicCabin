@@ -195,6 +195,44 @@ class DriveProbeControllerTest {
         expired.controller.stop()
     }
 
+    @Test fun `enableAndConnect enables Drive and connects in one step`() = runBlocking {
+        val fixture = Fixture(this)
+        fixture.controller.initialize(); fixture.idle()
+        assertFalse(fixture.controller.state.value.enabled)
+        fixture.controller.enableAndConnect(noUi); fixture.idle()
+        assertTrue(fixture.controller.state.value.enabled)
+        assertTrue(fixture.controller.state.value.connected)
+        assertTrue(fixture.settings.saved.enabled)
+        assertEquals(account, fixture.settings.saved.account)
+        fixture.controller.stop()
+    }
+
+    @Test fun `cancelOperation while connected aborts folder listing without disconnecting`() = runBlocking {
+        val fixture = Fixture(this)
+        fixture.connected()
+        val folder = DriveFile("folder", "Photos", DriveFile.FOLDER_MIME_TYPE)
+        fixture.api.folderResults = listOf(folder)
+        fixture.controller.refreshFolders(); fixture.idle()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        fixture.api.photosBlock = {
+            started.complete(Unit)
+            withContext(NonCancellable) { release.await(); listOf(photo) }
+        }
+        fixture.controller.useFolder()
+        started.await()
+        assertTrue(fixture.controller.state.value.busy)
+        fixture.controller.cancelOperation()
+        assertFalse(fixture.controller.state.value.busy)
+        assertTrue(fixture.controller.state.value.connected)
+        assertEquals(listOf(folder), fixture.controller.state.value.folders)
+        assertFalse(fixture.api.closed)
+        release.complete(Unit)
+        yield()
+        assertEquals(0, fixture.playbacks)
+        fixture.controller.stop()
+    }
+
     private class Fixture(scope: CoroutineScope, available: Boolean = true) {
         val settings = Settings()
         val auth = Authorization()

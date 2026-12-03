@@ -20,16 +20,9 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
-import com.metrolist.innertube.YouTube
-import com.metrolist.innertube.YouTubeConstants
-import com.metrolist.innertube.models.SongItem
-import com.metrolist.innertube.models.filterExplicit
-import com.metrolist.innertube.models.filterVideoSongs
 import com.metrolist.music.R
 import com.metrolist.music.constants.AllowVoiceFavoriteEditKey
 import com.metrolist.music.constants.AllowVoicePlaybackControlKey
-import com.metrolist.music.constants.HideExplicitKey
-import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.MediaSessionConstants
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.PlaylistEntity
@@ -42,7 +35,8 @@ import com.metrolist.music.playback.cleanVoiceArtistQuery
 import com.metrolist.music.playback.findVoiceArtistMatch
 import com.metrolist.music.playback.orderSearchMetadata
 import com.metrolist.music.playback.rankVoiceArtistSongs
-import com.metrolist.music.playback.rankVoiceSearchSongs
+import com.metrolist.music.playback.searchOnlineVoiceSongs
+import com.metrolist.music.playback.voicePlayMediaId
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 import com.metrolist.music.utils.reportException
@@ -290,7 +284,7 @@ class VoiceControlReceiver : BroadcastReceiver() {
 
         val hasNetwork = context.isOnline()
         val onlineResult = if (hasNetwork) {
-            runCatching { searchOnlineSongs(context, query) }
+            runCatching { searchOnlineVoiceSongs(context, query) }
         } else null
         val onlineSongs = onlineResult?.getOrDefault(emptyList()).orEmpty()
 
@@ -344,21 +338,23 @@ class VoiceControlReceiver : BroadcastReceiver() {
             candidates = ordered
             artistMatched = true
         }
-        // The session's media item resolution only understands its library
-        // paths and voice search queries; bare song IDs resolve to an empty
-        // queue and would clear whatever was queued. Hand the query over as
-        // a voice search request so the session builds its own radio queue
-        // around the best match.
-        val items = candidates.map { metadata ->
-            metadata.toMediaItem().buildUpon()
-                .setRequestMetadata(
-                    MediaItem.RequestMetadata.Builder()
-                        .setSearchQuery(query)
-                        .build(),
-                )
-                .build()
+        // Pass the already-selected song (and remaining candidates as fallback)
+        // via VOICE_PLAY so the session starts playback and builds its radio
+        // queue directly around candidates.first() without searching YouTube a
+        // second time.
+        val first = candidates.first()
+        val buildRadio = onlineSongs.any { it.id == first.id }
+        val items = candidates.mapIndexed { index, metadata ->
+            val mediaItem = metadata.toMediaItem()
+            if (index == 0) {
+                mediaItem.buildUpon()
+                    .setMediaId(voicePlayMediaId(first.id, buildRadio = buildRadio))
+                    .build()
+            } else {
+                mediaItem
+            }
         }
-        if (!applyMediaItemsAndPlay(controller, items, candidates.first().id)) {
+        if (!applyMediaItemsAndPlay(controller, items, first.id)) {
             finishWith(
                 Activity.RESULT_CANCELED,
                 VoiceControl.STATUS_ERROR,
@@ -367,7 +363,6 @@ class VoiceControlReceiver : BroadcastReceiver() {
             )
             return
         }
-        val first = candidates.first()
         // title 欄位只放歌名，歌手走 artist 欄位；但念出來的訊息在知道歌手時
         // 要帶上「歌名 - 歌手」，因為文件叫小助手直接念訊息、不要自己拼字。
         val title = first.title
@@ -899,16 +894,6 @@ class VoiceControlReceiver : BroadcastReceiver() {
             ),
             Bundle().apply { putFloat(VoiceControl.EXTRA_VOLUME, newVolume) },
         )
-    }
-
-    private suspend fun searchOnlineSongs(context: Context, query: String): List<SongItem> {
-        val summaries = YouTube.searchSummary(query).getOrNull()?.summaries ?: return emptyList()
-        return rankVoiceSearchSongs(
-            summaries = summaries,
-            topResultSectionTitle = YouTubeConstants.DEFAULT_TOP_RESULT,
-        )
-            .filterExplicit(context.dataStore.get(HideExplicitKey, false))
-            .filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false))
     }
 
     private fun Context.isOnline(): Boolean {

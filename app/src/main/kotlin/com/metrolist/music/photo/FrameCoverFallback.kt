@@ -1,13 +1,18 @@
 package com.metrolist.music.photo
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 
 /**
  * Full-screen song-cover fallback for the frame screens: shown when no photo
@@ -24,15 +29,24 @@ internal fun FrameCoverFallback(
     modifier: Modifier = Modifier,
 ) {
     if (thumbnailUrl.isNullOrBlank()) return
-    AsyncImage(
-        model = ImageRequest.Builder(LocalContext.current)
+    val context = LocalContext.current
+    val request = remember(context, thumbnailUrl) {
+        ImageRequest.Builder(context)
             .data(thumbnailUrl)
+            .crossfade(300)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .networkCachePolicy(CachePolicy.ENABLED)
-            .build(),
-        contentDescription = null,
-        contentScale = scale,
-        modifier = modifier.fillMaxSize(),
-    )
+            .build()
+    }
+    Box(modifier = modifier.fillMaxSize()) {
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = scale,
+            modifier = Modifier.fillMaxSize(),
+        )
+        // Gentle darkening veil so overlay text and lyrics stay legible over bright covers.
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
+    }
 }

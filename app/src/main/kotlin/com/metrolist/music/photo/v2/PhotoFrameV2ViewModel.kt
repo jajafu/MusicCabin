@@ -16,7 +16,6 @@ import com.metrolist.music.BuildConfig
 import com.metrolist.music.constants.MaxImageCacheSizeKey
 import com.metrolist.music.photo.coilFrameOrientation
 import com.metrolist.music.photo.v2.drive.*
-import com.metrolist.music.playback.audio.VocalReductionController
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -196,8 +195,7 @@ class PhotoFrameV2ViewModel @Inject constructor(
     }
 
     override fun onCleared() {
-        // Leaving the frame screen ends the vocal reduction session.
-        VocalReductionController.endSession()
+        // LocalPhotoFrameViewModel owns ending the VocalReductionController session for PhotoFrameV2Screen.
         controller.stop()
     }
 

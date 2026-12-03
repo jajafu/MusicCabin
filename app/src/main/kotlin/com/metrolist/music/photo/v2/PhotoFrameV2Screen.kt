@@ -2,8 +2,12 @@ package com.metrolist.music.photo.v2
 
 import com.metrolist.music.ui.screens.Screens
 import com.metrolist.music.photo.v2.drive.*
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.material3.CircularProgressIndicator
+import android.provider.Settings
 import android.view.WindowManager
 
 import android.app.Activity
@@ -14,6 +18,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,8 +26,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -117,7 +124,7 @@ fun PhotoFrameV2Screen(
     val exit: () -> Unit = {
         if (!navController.popBackStack()) navController.navigate(Screens.Home.route) { launchSingleTop = true }
     }
-    BackHandler(enabled = !showSettings && !showMediaBrowser, onBack = exit)
+    BackHandler(enabled = !showSettings && !showMediaBrowser && !showLyricsPicker, onBack = exit)
 
     DisposableEffect(lifecycle, viewModel, controller) {
         // Rotation recreates the activity but retains ViewModels; skip teardown then
@@ -162,11 +169,17 @@ fun PhotoFrameV2Screen(
             viewModel.attachGuestRole(role == RoomRole.GUEST)
         }
     }
+    var driveResumeAttempted by remember(foreground, source) { mutableStateOf(false) }
     LaunchedEffect(foreground, source, drive.initialized, showSettings, showMediaBrowser) {
         driveViewModel.slideshow.setSuspended(!foreground || showSettings || showMediaBrowser)
-        if (foreground && source == FrameV2Source.DRIVE && drive.initialized && !showSettings && !showMediaBrowser && !drive.busy) {
-            driveViewModel.startCachedSlideshow()
-            controller.resumeSavedFolder()
+        if (foreground && source == FrameV2Source.DRIVE && drive.initialized && !showSettings && !showMediaBrowser && !driveResumeAttempted) {
+            driveResumeAttempted = true
+            if (!drive.busy) {
+                driveViewModel.startCachedSlideshow()
+                if (!drive.connected || !driveViewModel.slideshow.state.value.active) {
+                    controller.resumeSavedFolder()
+                }
+            }
         }
         if (foreground && showSettings && source == FrameV2Source.DRIVE && drive.connected && !drive.busy) controller.refreshFolders()
     }
@@ -199,15 +212,24 @@ fun PhotoFrameV2Screen(
         val landscapeNow by rememberUpdatedState(isLandscape)
         // Pairing follows the current screen orientation; rotation applies to later photos.
         LaunchedEffect(isLandscape) { driveViewModel.slideshow.setLandscapeScreen(isLandscape) }
-        // A cancelled decode can finish cleanup after its replacement has started.
-        // Give each effect its own frame state so old cleanup cannot erase new images.
-        var slides by remember(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser) {
+        val reducedMotion = remember(context) {
+            runCatching {
+                Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+            }.getOrDefault(false)
+        }
+        // Keep the current local slide visible while settings/pickers are open so closing
+        // them never flashes black; clear only when leaving the foreground or switching away.
+        var slides by remember(session, foreground) {
             mutableStateOf(FramePlaybackState<coil3.Image>())
         }
         val fade = remember { Animatable(0f) }
 
-        LaunchedEffect(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser) {
-            if (!foreground || showSettings || showMediaBrowser || uris.isEmpty()) return@LaunchedEffect
+        LaunchedEffect(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, showLyricsPicker) {
+            if (!foreground || uris.isEmpty()) {
+                slides = FramePlaybackState()
+                return@LaunchedEffect
+            }
+            if (showSettings || showMediaBrowser || showLyricsPicker) return@LaunchedEffect
             val playback = PhotoFramePlayback<coil3.Image>(
                 load = { uri ->
                     val photoUri = uri.toUri()
@@ -227,22 +249,20 @@ fun PhotoFrameV2Screen(
                 onUnreadable = viewModel::markUnreadable,
                 unavailableUris = viewModel::unavailableUris,
             )
-            try {
-                playback.play(
-                    session,
-                    state.settings.intervalSeconds * 1000L,
-                    isLandscape = { landscapeNow },
-                    orientationOf = ::coilFrameOrientation,
-                ) { slides = it }
-                // Keep image ownership within this effect, including single-photo/empty states.
-                kotlinx.coroutines.awaitCancellation()
-            } finally {
-                slides = FramePlaybackState()
-            }
+            playback.play(
+                session,
+                state.settings.intervalSeconds * 1000L,
+                isLandscape = { landscapeNow },
+                orientationOf = ::coilFrameOrientation,
+            ) { slides = it }
+            // Keep image ownership within this effect, including single-photo/empty states.
+            kotlinx.coroutines.awaitCancellation()
         }
         LaunchedEffect(slides.incoming) {
             fade.snapTo(0f)
-            if (slides.incoming != null) fade.animateTo(1f, tween(350))
+            if (slides.incoming != null) {
+                if (reducedMotion) fade.snapTo(1f) else fade.animateTo(1f, tween(350))
+            }
         }
 
         val scale = if (state.settings.crop) ContentScale.Crop else ContentScale.Fit
@@ -255,7 +275,14 @@ fun PhotoFrameV2Screen(
             null -> true
         }
         val toggleLabel = stringResource(R.string.photo_frame_toggle_controls)
-        Box(Modifier.fillMaxSize().clickable(onClickLabel = toggleLabel) { showControls = !showControls }) {
+        val photoTapInteraction = remember { MutableInteractionSource() }
+        Box(
+            Modifier.fillMaxSize().clickable(
+                interactionSource = photoTapInteraction,
+                indication = null,
+                onClickLabel = toggleLabel,
+            ) { showControls = !showControls },
+        ) {
             if (empty) FrameCoverFallback(frameMetadata?.thumbnailUrl, scale)
             if (source == FrameV2Source.DRIVE && foreground) {
                 Crossfade(targetState = cloudSlides.current, animationSpec = tween(350), label = "Drive photo") { slide ->
@@ -276,13 +303,27 @@ fun PhotoFrameV2Screen(
             CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
         }
         if (state.settings.showLyrics && !showSettings && !showMediaBrowser) {
-            FrameLyricsOverlay(textColor = Color.White.copy(alpha = 0.85f), uiScale = uiScale, s2tEnabled = state.settings.s2tEnabled)
+            FrameLyricsOverlay(textColor = Color.White, uiScale = uiScale, s2tEnabled = state.settings.s2tEnabled)
         }
-        if (showControls || empty) {
+        val controlsDuration = if (reducedMotion) 0 else 200
+        val overlayTapInteraction = remember { MutableInteractionSource() }
+        AnimatedVisibility(
+            visible = showControls,
+            enter = fadeIn(tween(controlsDuration)),
+            exit = fadeOut(tween(controlsDuration)),
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+        ) {
             Column(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Black.copy(alpha = 0.3f), Color.Transparent)))
-                    .windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(start = 4.dp * uiScale, end = 4.dp * uiScale, top = 4.dp * uiScale, bottom = 0.dp),
+                Modifier.fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.82f), Color.Black.copy(alpha = 0.58f), Color.Transparent)))
+                    .clickable(
+                        interactionSource = overlayTapInteraction,
+                        indication = null,
+                        onClickLabel = toggleLabel,
+                    ) { showControls = false }
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 12.dp * uiScale, end = 12.dp * uiScale, top = 8.dp * uiScale, bottom = 14.dp * uiScale),
                 verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
             ) {
                 FrameOverlayContent(
@@ -293,7 +334,7 @@ fun PhotoFrameV2Screen(
                     showLyrics = state.settings.showLyrics,
                     canPreviousPhoto = if (source == FrameV2Source.DRIVE) cloudSlides.canPrevious && !cloudSlides.loading else uris.size > 1,
                     canNextPhoto = if (source == FrameV2Source.DRIVE) cloudSlides.photoCount > 1 && !cloudSlides.loading else uris.size > 1,
-                    textColor = Color.White.copy(alpha = 0.85f),
+                    textColor = Color.White,
                     onSettings = { showSettings = true },
                     onPreviousPhoto = { if (source == FrameV2Source.DRIVE) driveViewModel.slideshow.previous() else session.request(FramePlaybackCommand.PREVIOUS) },
                     onNextPhoto = { if (source == FrameV2Source.DRIVE) driveViewModel.slideshow.next() else session.request(FramePlaybackCommand.NEXT) },

@@ -7,13 +7,16 @@ package com.metrolist.music.playback.audio
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import timber.log.Timber
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.tan
+import kotlin.math.tanh
 
 /**
  * Audio processor that reduces centre-panned vocals ("vocal reduction").
@@ -23,38 +26,43 @@ import kotlin.math.sin
  * the bass, which is mixed mono in the centre too, so the stereo pair is
  * split at a fixed crossover instead:
  *
- *   out = lowPass(L + R) + highPass(L - R)   (scaled by [OUTPUT_SCALE])
+ *   wet = 0.5 * (lowPass3(L + R) + highPass3(L - R))
  *
  * Below [CROSSOVER_HZ] the mono sum passes through, keeping drums and bass;
- * above it the L-R difference cancels centre content. Both channels receive
- * the same signal, so the output is effectively mono while enabled - that is
- * inherent to this technique. Mono input has no centre/side split and is
- * always passed through untouched.
+ * above it the L-R difference cancels centre content.
+ *
+ * A 3rd-order Butterworth crossover (18 dB/oct: 1st-order + Q=1.0 2nd-order
+ * cascade using the same pre-warped bilinear transform) keeps LP and HP in
+ * exact 90-degree quadrature at every frequency. Therefore BOTH hard-left
+ * (`|H_LP + H_HP| = 1`) and hard-right (`|H_LP - H_HP| = 1`) signals stay
+ * completely flat across the crossover with zero notch or +3 dB bump.
+ *
+ * Toggling mid-playback crossfades dry/wet over [RAMP_DURATION_SEC] so there
+ * is no audible click/pop. Mono inputs return [AudioProcessor.AudioFormat.NOT_SET]
+ * from [onConfigure] so Media3 bypasses the processor with zero buffer copies.
  */
 @UnstableApi
-@SuppressWarnings("Deprecated")
-class VocalReductionAudioProcessor : AudioProcessor {
-
-    private var sampleRate = 0
-    private var channelCount = 0
-    private var encoding = C.ENCODING_INVALID
-    private var isActive = false
+class VocalReductionAudioProcessor(
+    private val onInputChannelCountChanged: ((Int) -> Unit)? = null,
+) : BaseAudioProcessor() {
 
     @Volatile
     private var vocalReductionEnabled = false
 
-    // Set when re-enabling, consumed by the audio thread in queueInput: stale
-    // filter history from a previous session must be dropped, but the filter
-    // state itself is only ever touched on the audio thread.
     @Volatile
-    private var filterResetPending = false
+    private var lastChannelCount = 0
 
-    private var buffer: ByteBuffer = EMPTY_BUFFER
-    private var outputBuffer: ByteBuffer = EMPTY_BUFFER
-    private var inputEnded = false
+    // Audio-thread-only processing state.
+    private var lowPass: ThirdOrderButterworth? = null
+    private var highPass: ThirdOrderButterworth? = null
+    private var configuredSampleRate = 0
+    private var currentMix = 0.0
+    private var rampStep = 1.0
+    private var hasProcessedAudio = false
+    private var filtersPrimed = false
 
-    private var lowPass: CrossoverBiquad? = null
-    private var highPass: CrossoverBiquad? = null
+    val inputChannelCount: Int
+        get() = lastChannelCount
 
     companion object {
         private const val TAG = "VocalReductionAudioProcessor"
@@ -64,230 +72,311 @@ class VocalReductionAudioProcessor : AudioProcessor {
          * centre (channel difference). The lead vocal fundamental rarely sits
          * far below it, while kick and bass stay under it in most mixes.
          */
-        private const val CROSSOVER_HZ = 200.0
-
-        // Butterworth Q keeps the low-pass/high-pass pair complementary with
-        // no peak at the crossover.
-        private const val CROSSOVER_Q = 0.7071067811865476
+        internal const val CROSSOVER_HZ = 200.0
 
         // 0.5 keeps the bass sum at its original amplitude and side content
-        // above the crossover at roughly its per-channel amplitude. Near the
-        // crossover the two paths add quadrature-wise, so near-full-scale hard
-        //-panned content may peak slightly above full scale; the sample clamp
-        // below soft-clips that instead of wrapping.
+        // above the crossover at its per-channel amplitude.
         private const val OUTPUT_SCALE = 0.5
 
-        private val EMPTY_BUFFER: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder())
+        // Short wet/dry crossfade to avoid clicks/pops on mid-playback toggles.
+        internal const val RAMP_DURATION_SEC = 0.025
+
+        // Linear up to 0.95 (-0.45 dBFS); smooth C1 tanh limiting above 0.95.
+        private const val SOFT_CLIP_THRESHOLD = 0.95
     }
 
     /**
      * Enable or disable vocal reduction. Safe to call during playback: the
-     * audio thread picks the new value up on the next input buffer.
+     * audio thread smoothly ramps wet/dry mix on the next input buffer.
      */
     @Synchronized
     fun setEnabled(enabled: Boolean) {
         if (vocalReductionEnabled != enabled) {
             Timber.tag(TAG).d("Vocal reduction %s", if (enabled) "enabled" else "disabled")
-            if (enabled) filterResetPending = true
         }
         vocalReductionEnabled = enabled
     }
 
     fun isEnabled(): Boolean = vocalReductionEnabled
 
-    override fun configure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        sampleRate = inputAudioFormat.sampleRate
-        channelCount = inputAudioFormat.channelCount
-        encoding = inputAudioFormat.encoding
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        val sampleRate = inputAudioFormat.sampleRate
+        val channelCount = inputAudioFormat.channelCount
+        val encoding = inputAudioFormat.encoding
 
         Timber.tag(TAG)
             .d("Configured: sampleRate=$sampleRate, channels=$channelCount, encoding=$encoding")
 
-        // Only 16-bit PCM stereo/mono, same contract as the custom EQ processor.
-        if (encoding != C.ENCODING_PCM_16BIT || channelCount > 2) {
+        // Validate BEFORE mutating any state so failed configurations never pollute state.
+        if (encoding != C.ENCODING_PCM_16BIT ||
+            channelCount !in 1..2 ||
+            sampleRate <= 0 ||
+            CROSSOVER_HZ >= sampleRate / 2.0
+        ) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
 
-        // (Re)build the crossover for the current sample rate with fresh state.
-        lowPass = CrossoverBiquad.lowPass(CROSSOVER_HZ, sampleRate, CROSSOVER_Q)
-        highPass = CrossoverBiquad.highPass(CROSSOVER_HZ, sampleRate, CROSSOVER_Q)
-
-        isActive = true
-        return inputAudioFormat
+        // Mono input has no centre/side split; returning NOT_SET marks this
+        // processor inactive so Media3 skips it with zero buffer copies.
+        return if (channelCount == 1) {
+            AudioProcessor.AudioFormat.NOT_SET
+        } else {
+            inputAudioFormat
+        }
     }
 
-    override fun isActive(): Boolean = isActive
+    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        val sampleRate = inputAudioFormat.sampleRate
+        val channelCount = inputAudioFormat.channelCount
+
+        if (lastChannelCount != channelCount) {
+            lastChannelCount = channelCount
+            onInputChannelCountChanged?.invoke(channelCount)
+        }
+
+        if (channelCount == 2 && sampleRate > 0) {
+            if (configuredSampleRate != sampleRate || lowPass == null || highPass == null) {
+                lowPass = ThirdOrderButterworth.lowPass(CROSSOVER_HZ, sampleRate)
+                highPass = ThirdOrderButterworth.highPass(CROSSOVER_HZ, sampleRate)
+                configuredSampleRate = sampleRate
+            } else {
+                lowPass?.reset()
+                highPass?.reset()
+            }
+            rampStep = 1.0 / (sampleRate * RAMP_DURATION_SEC).coerceAtLeast(1.0)
+        } else {
+            lowPass?.reset()
+            highPass?.reset()
+        }
+
+        // Snap to target on fresh stream/seek so tracks start cleanly without leaking dry vocal.
+        currentMix = if (vocalReductionEnabled) 1.0 else 0.0
+        hasProcessedAudio = false
+        filtersPrimed = false
+    }
+
+    override fun onReset() {
+        lowPass = null
+        highPass = null
+        configuredSampleRate = 0
+        currentMix = 0.0
+        rampStep = 1.0
+        hasProcessedAudio = false
+        filtersPrimed = false
+        if (lastChannelCount != 0) {
+            lastChannelCount = 0
+            onInputChannelCountChanged?.invoke(0)
+        }
+    }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        if (!vocalReductionEnabled || channelCount != 2 || encoding != C.ENCODING_PCM_16BIT) {
-            // Disabled or mono: nothing to cancel, pass through untouched.
-            val remaining = inputBuffer.remaining()
-            if (remaining == 0) return
+        val inputSize = inputBuffer.remaining()
+        if (inputSize == 0) return
 
-            val out = replaceOutputBuffer(remaining)
+        val targetMix = if (vocalReductionEnabled) 1.0 else 0.0
+        if (!hasProcessedAudio) {
+            currentMix = targetMix
+            hasProcessedAudio = true
+        }
+
+        val lp = lowPass
+        val hp = highPass
+        if (inputAudioFormat.channelCount != 2 ||
+            inputAudioFormat.encoding != C.ENCODING_PCM_16BIT ||
+            lp == null ||
+            hp == null ||
+            (targetMix == 0.0 && currentMix == 0.0)
+        ) {
+            // Completely dry or unconfigured: pass through untouched and mark
+            // filter history stale so the next enable starts from clean state.
+            filtersPrimed = false
+            val out = replaceOutputBuffer(inputSize)
             out.put(inputBuffer)
             out.flip()
             return
         }
 
-        val inputSize = inputBuffer.remaining()
-        if (inputSize == 0) return
-
-        if (filterResetPending) {
-            lowPass?.reset()
-            highPass?.reset()
-            filterResetPending = false
+        if (!filtersPrimed) {
+            lp.reset()
+            hp.reset()
+            filtersPrimed = true
         }
 
         val out = replaceOutputBuffer(inputSize)
-        processAudioBuffer16Bit(inputBuffer, out)
+        processAudioBuffer16Bit(inputBuffer, out, lp, hp, targetMix)
         out.flip()
     }
 
     /**
-     * Process interleaved 16-bit stereo PCM: both output channels receive
-     * `0.5 * (lowPass(L+R) + highPass(L-R))`.
+     * Process interleaved 16-bit stereo PCM, smoothly blending dry `(L, R)`
+     * with `wet = 0.5 * (lowPass3(L+R) + highPass3(L-R))`.
      */
-    private fun processAudioBuffer16Bit(input: ByteBuffer, output: ByteBuffer) {
-        val lp = lowPass
-        val hp = highPass
-        if (lp == null || hp == null) {
-            // Crossover not initialised yet (configure pending): pass through.
-            output.put(input)
-            return
+    private fun processAudioBuffer16Bit(
+        input: ByteBuffer,
+        output: ByteBuffer,
+        lp: ThirdOrderButterworth,
+        hp: ThirdOrderButterworth,
+        targetMix: Double,
+    ) {
+        val originalOrder = input.order()
+        if (originalOrder != ByteOrder.LITTLE_ENDIAN) {
+            input.order(ByteOrder.LITTLE_ENDIAN)
         }
+        output.order(ByteOrder.LITTLE_ENDIAN)
 
-        val sampleCount = input.remaining() / 2 // 2 bytes per 16-bit sample
+        val frameCount = input.remaining() / 4 // 2 channels * 2 bytes per 16-bit sample
+        val step = rampStep
+        var mix = currentMix
 
-        repeat(sampleCount / channelCount) {
-            val left = input.getShort().toDouble() / 32768.0
-            val right = input.getShort().toDouble() / 32768.0
-
-            val processed = OUTPUT_SCALE * (lp.processSample(left + right) + hp.processSample(left - right))
-            val outputSample = (processed * 32768.0).coerceIn(-32768.0, 32767.0).toInt().toShort()
-            output.putShort(outputSample)
-            output.putShort(outputSample)
-        }
-    }
-
-    override fun getOutput(): ByteBuffer {
-        val buffer = outputBuffer
-        outputBuffer = EMPTY_BUFFER
-        return buffer
-    }
-
-    override fun isEnded(): Boolean {
-        return inputEnded && outputBuffer.remaining() == 0
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun flush() {
-        outputBuffer = EMPTY_BUFFER
-        inputEnded = false
-
-        // Drop filter state so a seek does not carry ringing across tracks.
-        lowPass?.reset()
-        highPass?.reset()
-    }
-
-    override fun reset() {
-        @Suppress("DEPRECATION")
-        flush()
-        buffer = EMPTY_BUFFER
-        sampleRate = 0
-        channelCount = 0
-        encoding = C.ENCODING_INVALID
-        isActive = false
-        lowPass = null
-        highPass = null
-    }
-
-    override fun queueEndOfStream() {
-        inputEnded = true
-    }
-
-    private fun replaceOutputBuffer(size: Int): ByteBuffer {
-        if (buffer.capacity() < size) {
-            buffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
+        if (mix == 1.0 && targetMix == 1.0) {
+            // Fast steady-state path when fully engaged.
+            repeat(frameCount) {
+                val left = input.getShort().toDouble() / 32768.0
+                val right = input.getShort().toDouble() / 32768.0
+                val wet = softClip(OUTPUT_SCALE * (lp.processSample(left + right) + hp.processSample(left - right)))
+                val sample = (wet * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort()
+                output.putShort(sample)
+                output.putShort(sample)
+            }
         } else {
-            buffer.clear()
+            repeat(frameCount) {
+                if (mix < targetMix) {
+                    mix = (mix + step).coerceAtMost(targetMix)
+                } else if (mix > targetMix) {
+                    mix = (mix - step).coerceAtLeast(targetMix)
+                }
+
+                val left = input.getShort().toDouble() / 32768.0
+                val right = input.getShort().toDouble() / 32768.0
+                val wet = OUTPUT_SCALE * (lp.processSample(left + right) + hp.processSample(left - right))
+
+                val dryWeight = 1.0 - mix
+                val outLeft = softClip(dryWeight * left + mix * wet)
+                val outRight = softClip(dryWeight * right + mix * wet)
+
+                output.putShort((outLeft * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                output.putShort((outRight * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
+            }
         }
-        outputBuffer = buffer
-        return buffer
+
+        currentMix = mix
+        if (originalOrder != ByteOrder.LITTLE_ENDIAN) {
+            input.order(originalOrder)
+        }
+    }
+
+    private fun softClip(sample: Double): Double {
+        val absSample = abs(sample)
+        if (absSample <= SOFT_CLIP_THRESHOLD) return sample
+        val headroom = 1.0 - SOFT_CLIP_THRESHOLD
+        val shaped = SOFT_CLIP_THRESHOLD + headroom * tanh((absSample - SOFT_CLIP_THRESHOLD) / headroom)
+        return if (sample >= 0.0) shaped else -shaped
     }
 }
 
 /**
- * Minimal RBJ cookbook biquad (Direct Form I) used by the vocal reduction
- * crossover. The custom EQ has its own filter class, but it only implements
- * peaking/shelf types, so the low-pass/high-pass pair lives here.
+ * 3rd-order Butterworth low-pass / high-pass filter realized as a pre-warped
+ * bilinear cascade of a 1st-order section `(s + 1)` and a Q=1.0 2nd-order
+ * section `(s^2 + s + 1)`.
  */
-private class CrossoverBiquad private constructor(
-    private val b0: Double,
-    private val b1: Double,
-    private val b2: Double,
-    private val a1: Double,
-    private val a2: Double,
+private class ThirdOrderButterworth private constructor(
+    // 1st-order section
+    private val f1b0: Double,
+    private val f1b1: Double,
+    private val f1a1: Double,
+    // 2nd-order section (Q = 1.0)
+    private val f2b0: Double,
+    private val f2b1: Double,
+    private val f2b2: Double,
+    private val f2a1: Double,
+    private val f2a2: Double,
 ) {
-    private var x1 = 0.0
-    private var x2 = 0.0
-    private var y1 = 0.0
-    private var y2 = 0.0
+    private var s1x1 = 0.0
+    private var s1y1 = 0.0
+
+    private var s2x1 = 0.0
+    private var s2x2 = 0.0
+    private var s2y1 = 0.0
+    private var s2y2 = 0.0
 
     fun processSample(x: Double): Double {
-        val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
-        x2 = x1
-        x1 = x
-        y2 = y1
-        y1 = y
-        return y
+        val y1 = f1b0 * x + f1b1 * s1x1 - f1a1 * s1y1
+        s1x1 = x
+        s1y1 = y1
+
+        val y2 = f2b0 * y1 + f2b1 * s2x1 + f2b2 * s2x2 - f2a1 * s2y1 - f2a2 * s2y2
+        s2x2 = s2x1
+        s2x1 = y1
+        s2y2 = s2y1
+        s2y1 = y2
+        return y2
     }
 
     fun reset() {
-        x1 = 0.0
-        x2 = 0.0
-        y1 = 0.0
-        y2 = 0.0
+        s1x1 = 0.0
+        s1y1 = 0.0
+        s2x1 = 0.0
+        s2x2 = 0.0
+        s2y1 = 0.0
+        s2y2 = 0.0
     }
 
     companion object {
-        fun lowPass(
-            frequencyHz: Double,
-            sampleRate: Int,
-            q: Double,
-        ): CrossoverBiquad {
-            val w0 = 2.0 * PI * frequencyHz / sampleRate
-            val cosW0 = cos(w0)
-            val alpha = sin(w0) / (2.0 * q)
+        fun lowPass(frequencyHz: Double, sampleRate: Int): ThirdOrderButterworth {
+            val k = tan(PI * frequencyHz / sampleRate)
+            val k2 = k * k
 
-            val b1 = 1.0 - cosW0
-            val a0 = 1.0 + alpha
-            return CrossoverBiquad(
-                b0 = (b1 / 2.0) / a0,
-                b1 = b1 / a0,
-                b2 = (b1 / 2.0) / a0,
-                a1 = (-2.0 * cosW0) / a0,
-                a2 = (1.0 - alpha) / a0,
+            // 1st-order LP: K(1 + z^-1) / ((1 + K) + (K - 1)z^-1)
+            val d1 = 1.0 + k
+            val f1b = k / d1
+            val f1a1 = (k - 1.0) / d1
+
+            // 2nd-order LP (Q = 1.0): K^2(1 + 2z^-1 + z^-2) / ((1 + K + K^2) + 2(K^2 - 1)z^-1 + (1 - K + K^2)z^-2)
+            val d2 = 1.0 + k + k2
+            val f2b0 = k2 / d2
+            val f2b1 = (2.0 * k2) / d2
+            val f2b2 = k2 / d2
+            val f2a1 = (2.0 * (k2 - 1.0)) / d2
+            val f2a2 = (1.0 - k + k2) / d2
+
+            return ThirdOrderButterworth(
+                f1b0 = f1b,
+                f1b1 = f1b,
+                f1a1 = f1a1,
+                f2b0 = f2b0,
+                f2b1 = f2b1,
+                f2b2 = f2b2,
+                f2a1 = f2a1,
+                f2a2 = f2a2,
             )
         }
 
-        fun highPass(
-            frequencyHz: Double,
-            sampleRate: Int,
-            q: Double,
-        ): CrossoverBiquad {
-            val w0 = 2.0 * PI * frequencyHz / sampleRate
-            val cosW0 = cos(w0)
-            val alpha = sin(w0) / (2.0 * q)
+        fun highPass(frequencyHz: Double, sampleRate: Int): ThirdOrderButterworth {
+            val k = tan(PI * frequencyHz / sampleRate)
+            val k2 = k * k
 
-            val b1 = -(1.0 + cosW0)
-            val a0 = 1.0 + alpha
-            return CrossoverBiquad(
-                b0 = (-b1 / 2.0) / a0,
-                b1 = b1 / a0,
-                b2 = (-b1 / 2.0) / a0,
-                a1 = (-2.0 * cosW0) / a0,
-                a2 = (1.0 - alpha) / a0,
+            // 1st-order HP: (1 - z^-1) / ((1 + K) + (K - 1)z^-1)
+            val d1 = 1.0 + k
+            val f1b = 1.0 / d1
+            val f1a1 = (k - 1.0) / d1
+
+            // 2nd-order HP (Q = 1.0): (1 - 2z^-1 + z^-2) / ((1 + K + K^2) + 2(K^2 - 1)z^-1 + (1 - K + K^2)z^-2)
+            val d2 = 1.0 + k + k2
+            val f2b0 = 1.0 / d2
+            val f2b1 = -2.0 / d2
+            val f2b2 = 1.0 / d2
+            val f2a1 = (2.0 * (k2 - 1.0)) / d2
+            val f2a2 = (1.0 - k + k2) / d2
+
+            return ThirdOrderButterworth(
+                f1b0 = f1b,
+                f1b1 = -f1b,
+                f1a1 = f1a1,
+                f2b0 = f2b0,
+                f2b1 = f2b1,
+                f2b2 = f2b2,
+                f2a1 = f2a1,
+                f2a2 = f2a2,
             )
         }
     }

@@ -1,10 +1,10 @@
 package com.metrolist.music.tv
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +23,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,11 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -46,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.constants.AdaptiveScaleMaxKey
 import com.metrolist.music.constants.AutoOpenPhotoFrameKey
@@ -90,13 +90,19 @@ internal fun TvPhotoFrameSettingsPanel(
         defaultValue = false,
     )
     val vocalReduction by VocalReductionController.enabled.collectAsStateWithLifecycle()
+    val isMonoInput by VocalReductionController.monoInput.collectAsStateWithLifecycle()
+    val isCasting = LocalPlayerConnection.current?.service?.castConnectionHandler?.isCasting?.collectAsStateWithLifecycle()?.value == true
+    val vocalDescription = when {
+        isCasting -> tvLocalizedString(R.string.photo_frame_vocal_reduction_cast_hint, R.string.photo_frame_vocal_reduction_cast_hint_zh_tw)
+        isMonoInput -> tvLocalizedString(R.string.photo_frame_vocal_reduction_mono_hint, R.string.photo_frame_vocal_reduction_mono_hint_zh_tw)
+        else -> tvLocalizedString(R.string.photo_frame_vocal_reduction_desc, R.string.photo_frame_vocal_reduction_desc_zh_tw)
+    }
     val uiScaleMax = normalizeAdaptiveScaleMax(savedUiScaleMax)
-    val closeFocus = remember { FocusRequester() }
-    var closeFocused by remember { mutableStateOf(false) }
+    val firstTabFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        closeFocus.requestFocus()
+        runCatching { firstTabFocus.requestFocus() }
     }
     LaunchedEffect(source) {
         if (page != TvFrameSettingsPage.DISPLAY) {
@@ -121,9 +127,7 @@ internal fun TvPhotoFrameSettingsPanel(
                         style = MaterialTheme.typography.headlineSmall)
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(56.dp).focusRequester(closeFocus)
-                            .onFocusChanged { closeFocused = it.isFocused }
-                            .then(if (closeFocused) Modifier.border(4.dp, Color.White, RoundedCornerShape(12.dp)) else Modifier),
+                        modifier = Modifier.size(56.dp).tvFrameFocus(),
                     ) { Icon(painterResource(R.drawable.close), stringResource(R.string.photo_frame_done)) }
                 }
                 Row(Modifier.fillMaxWidth().weight(1f)) {
@@ -131,8 +135,12 @@ internal fun TvPhotoFrameSettingsPanel(
                         Modifier.width(220.dp).padding(start = 20.dp, end = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        SettingsPageButton(tvLocalizedString(R.string.tv_photo_local_title, R.string.tv_photo_local_title_zh_tw),
-                            R.drawable.insert_photo, page == TvFrameSettingsPage.LOCAL) {
+                        SettingsPageButton(
+                            tvLocalizedString(R.string.tv_photo_local_title, R.string.tv_photo_local_title_zh_tw),
+                            R.drawable.insert_photo,
+                            page == TvFrameSettingsPage.LOCAL,
+                            Modifier.focusRequester(firstTabFocus),
+                        ) {
                             page = TvFrameSettingsPage.LOCAL
                         }
                         SettingsPageButton(tvLocalizedString(R.string.tv_photo_pair_title, R.string.tv_photo_pair_title_zh_tw),
@@ -175,12 +183,17 @@ internal fun TvPhotoFrameSettingsPanel(
                                             modifier = Modifier.weight(1f).heightIn(min = 56.dp).tvFrameFocus()) {
                                             Text(stringResource(R.string.photo_frame_rescan))
                                         }
+                                        val canClearLocal = localSources.isNotEmpty() && !busy
                                         OutlinedButton(
                                             onClick = { confirmClearLocal = true },
-                                            enabled = localSources.isNotEmpty() && !busy,
+                                            enabled = canClearLocal,
+                                            shape = TvFrameButtonShape,
                                             modifier = Modifier.weight(1f).heightIn(min = 56.dp).tvFrameFocus(),
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (canClearLocal) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                                            ),
                                         ) {
                                             Text(stringResource(R.string.photo_frame_clear))
                                         }
@@ -201,13 +214,28 @@ internal fun TvPhotoFrameSettingsPanel(
                             TvFrameSettingsPage.TRANSFER -> {
                                 item {
                                     if (transfer.url != null) {
-                                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            FramePhotoQrCode(transfer.url!!,
-                                                tvLocalizedString(R.string.tv_photo_pair_qr_hint, R.string.tv_photo_pair_qr_hint_zh_tw))
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            FramePhotoQrCode(
+                                                transfer.url!!,
+                                                tvLocalizedString(
+                                                    R.string.tv_photo_pair_qr_hint,
+                                                    R.string.tv_photo_pair_qr_hint_zh_tw,
+                                                ),
+                                            )
+                                            Text(
+                                                tvLocalizedString(
+                                                    R.string.tv_photo_pair_address,
+                                                    R.string.tv_photo_pair_address_zh_tw,
+                                                    transfer.url!!,
+                                                ),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
                                         }
-                                        Text(tvLocalizedString(R.string.tv_photo_pair_address, R.string.tv_photo_pair_address_zh_tw,
-                                            transfer.url!!), style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.primary)
                                     } else Text(tvLocalizedString(
                                         if (transfer.error) R.string.tv_photo_pair_error else R.string.tv_photo_pair_waiting,
                                         if (transfer.error) R.string.tv_photo_pair_error_zh_tw else R.string.tv_photo_pair_waiting_zh_tw,
@@ -228,12 +256,17 @@ internal fun TvPhotoFrameSettingsPanel(
                                     }
                                 }
                                 item {
+                                    val canClearImported = importedCount > 0
                                     OutlinedButton(
                                         onClick = { confirmClearImported = true },
-                                        enabled = importedCount > 0,
+                                        enabled = canClearImported,
+                                        shape = TvFrameButtonShape,
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).tvFrameFocus(),
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (canClearImported) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                                        ),
                                     ) {
                                         Text(tvLocalizedString(R.string.tv_photo_pair_clear, R.string.tv_photo_pair_clear_zh_tw))
                                     }
@@ -244,12 +277,20 @@ internal fun TvPhotoFrameSettingsPanel(
                                 item {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         listOf(5, 10, 15, 30, 60).forEach { seconds ->
-                                            OutlinedButton(onClick = {
-                                                viewModel.updateSettings(state.settings.copy(intervalSeconds = seconds))
-                                            }, enabled = !busy, modifier = Modifier.weight(1f).tvFrameFocus(),
-                                                border = BorderStroke(if (seconds == state.settings.intervalSeconds) 3.dp else 1.dp,
-                                                    if (seconds == state.settings.intervalSeconds) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)) {
-                                                Text(stringResource(R.string.photo_frame_seconds, seconds))
+                                            OutlinedButton(
+                                                onClick = {
+                                                    viewModel.updateSettings(state.settings.copy(intervalSeconds = seconds))
+                                                },
+                                                enabled = !busy,
+                                                shape = TvFrameButtonShape,
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).tvFrameFocus(),
+                                                border = BorderStroke(
+                                                    if (seconds == state.settings.intervalSeconds) 3.dp else 1.dp,
+                                                    if (seconds == state.settings.intervalSeconds) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                                ),
+                                            ) {
+                                                Text(stringResource(R.string.photo_frame_seconds, seconds), maxLines = 1)
                                             }
                                         }
                                     }
@@ -262,11 +303,18 @@ internal fun TvPhotoFrameSettingsPanel(
                                 item {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         listOf(1f, 1.5f, 2f, 2.5f, 3f).forEach { value ->
-                                            OutlinedButton(onClick = { onUiScaleMaxChange(value) },
-                                                enabled = !busy, modifier = Modifier.weight(1f).tvFrameFocus(),
-                                                border = BorderStroke(if (value == uiScaleMax) 3.dp else 1.dp,
-                                                    if (value == uiScaleMax) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)) {
-                                                Text(uiScaleLabel(value))
+                                            OutlinedButton(
+                                                onClick = { onUiScaleMaxChange(value) },
+                                                enabled = !busy,
+                                                shape = TvFrameButtonShape,
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).tvFrameFocus(),
+                                                border = BorderStroke(
+                                                    if (value == uiScaleMax) 3.dp else 1.dp,
+                                                    if (value == uiScaleMax) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                                ),
+                                            ) {
+                                                Text(uiScaleLabel(value), maxLines = 1)
                                             }
                                         }
                                     }
@@ -290,9 +338,16 @@ internal fun TvPhotoFrameSettingsPanel(
                                 item { SettingsToggle(tvLocalizedString(R.string.photo_frame_s2t, R.string.photo_frame_s2t_zh_tw), state.settings.s2tEnabled, !busy) {
                                     viewModel.updateSettings(state.settings.copy(s2tEnabled = !state.settings.s2tEnabled))
                                 } }
-                                item { SettingsToggle(tvLocalizedString(R.string.photo_frame_vocal_reduction, R.string.photo_frame_vocal_reduction_zh_tw), vocalReduction, !busy) {
-                                    VocalReductionController.enabled.value = !vocalReduction
-                                } }
+                                item {
+                                    SettingsToggle(
+                                        label = tvLocalizedString(R.string.photo_frame_vocal_reduction, R.string.photo_frame_vocal_reduction_zh_tw),
+                                        selected = vocalReduction,
+                                        enabled = !isCasting,
+                                        description = vocalDescription,
+                                    ) {
+                                        VocalReductionController.toggle()
+                                    }
+                                }
                                 item { SettingsToggle(stringResource(R.string.auto_open_photo_frame_on_launch), autoOpenPhotoFrame, true) {
                                     onAutoOpenPhotoFrameChange(!autoOpenPhotoFrame)
                                 } }
@@ -323,31 +378,81 @@ internal fun TvPhotoFrameSettingsPanel(
 }
 
 @Composable
-private fun SettingsPageButton(label: String, icon: Int, selected: Boolean, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).tvFrameFocus(),
-        border = BorderStroke(if (selected) 3.dp else 1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)) {
+private fun SettingsPageButton(
+    label: String,
+    icon: Int,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = TvFrameButtonShape,
+        modifier = modifier.fillMaxWidth().heightIn(min = 60.dp).tvFrameFocus(),
+        border = BorderStroke(
+            if (selected) 3.dp else 1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        ),
+    ) {
         Icon(painterResource(icon), null, Modifier.size(24.dp))
         Text(label, Modifier.padding(start = 8.dp))
     }
 }
 
 @Composable
-private fun SettingsToggle(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).tvFrameFocus(),
-        border = BorderStroke(if (selected) 3.dp else 1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)) {
-        Text(label, Modifier.weight(1f))
-        Text(if (selected) "✓" else "○")
+private fun SettingsToggle(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    description: String? = null,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = TvFrameButtonShape,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).tvFrameFocus(),
+        border = BorderStroke(
+            if (selected) 3.dp else 1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(label)
+            if (description != null) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Switch(
+            checked = selected,
+            onCheckedChange = null,
+            enabled = enabled,
+        )
     }
 }
 
 @Composable
 private fun ConfirmClearDialog(title: String, message: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = { Text(message) },
+    val cancelFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { cancelFocus.requestFocus() }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(message) },
         confirmButton = {
             Button(
                 onClick = onConfirm,
+                shape = TvFrameButtonShape,
                 modifier = Modifier.heightIn(min = 48.dp).tvFrameFocus(),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
@@ -358,14 +463,17 @@ private fun ConfirmClearDialog(title: String, message: String, onDismiss: () -> 
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp).tvFrameFocus()) {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = TvFrameButtonShape,
+                modifier = Modifier.heightIn(min = 48.dp).focusRequester(cancelFocus).tvFrameFocus(),
+            ) {
                 Text(stringResource(R.string.photo_frame_cancel))
             }
-        })
+        },
+    )
 }
 
-private fun Modifier.tvFrameFocus(): Modifier = composed {
-    var focused by remember { mutableStateOf(false) }
-    this.onFocusChanged { focused = it.isFocused }
-        .then(if (focused) Modifier.border(4.dp, Color.White, RoundedCornerShape(12.dp)) else Modifier)
-}
+private val TvFrameButtonShape: Shape = RoundedCornerShape(12.dp)
+
+private fun Modifier.tvFrameFocus(): Modifier = tvFocusRing(shape = TvFrameButtonShape)

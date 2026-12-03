@@ -226,7 +226,21 @@ internal fun MediaStorePhotoBrowser(
     }
 
     Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .then(
+                    if (tvMode) {
+                        Modifier.padding(
+                            horizontal = com.metrolist.music.tv.TV_OVERSCAN_HORIZONTAL,
+                            vertical = com.metrolist.music.tv.TV_OVERSCAN_VERTICAL,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
             MediaStoreBrowserTopBar(
                 selectedCount = selected.size,
                 diagnosticsEnabled = hasAccess && volumes.isNotEmpty(),
@@ -986,6 +1000,7 @@ private fun DirectUsbEntries(
 @Composable
 private fun MediaStorePhotoTile(photo: MediaStorePhoto, selected: Boolean, onToggle: () -> Unit) {
     val context = LocalContext.current
+    val tvMode = remember(context) { isAndroidTv(context) }
     var focused by remember { mutableStateOf(false) }
     val description = stringResource(R.string.photo_browser_photo_description, photo.name)
     val request = remember(photo.uri) {
@@ -994,7 +1009,7 @@ private fun MediaStorePhotoTile(photo: MediaStorePhoto, selected: Boolean, onTog
             .size(320, 320)
             .scale(Scale.FILL)
             .precision(Precision.INEXACT)
-            .memoryCachePolicy(CachePolicy.DISABLED)
+            .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.DISABLED)
             .networkCachePolicy(CachePolicy.DISABLED)
             .build()
@@ -1003,7 +1018,7 @@ private fun MediaStorePhotoTile(photo: MediaStorePhoto, selected: Boolean, onTog
         Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))
             .onFocusChanged { focused = it.isFocused }
             .selectable(selected = selected, role = Role.Checkbox, onClick = onToggle)
-            .then(if (isAndroidTv(context) && focused) Modifier.border(4.dp, Color.White, RoundedCornerShape(12.dp)) else Modifier)
+            .then(if (tvMode && focused) Modifier.border(4.dp, Color.White, RoundedCornerShape(12.dp)) else Modifier)
             .semantics { contentDescription = description },
     ) {
         AsyncImage(
@@ -1018,7 +1033,7 @@ private fun MediaStorePhotoTile(photo: MediaStorePhoto, selected: Boolean, onTog
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
                 .padding(start = 8.dp, top = 20.dp, end = 40.dp, bottom = 8.dp),
         ) {
-            Text(photo.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            Text(photo.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = if (tvMode) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall)
         }
         Surface(
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(32.dp),
