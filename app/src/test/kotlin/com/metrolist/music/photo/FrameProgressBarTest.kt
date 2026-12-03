@@ -52,6 +52,10 @@ class FrameProgressBarTest {
             (FRAME_PROGRESS_CONTROLS_CLEARANCE_DP * 1.5f).dp,
             frameLyricsBottomClearance(showControls = true, hasProgress = true, uiScale = 1.5f),
         )
+        assertEquals(
+            (FRAME_PROGRESS_CONTROLS_CLEARANCE_DP * FRAME_PROGRESS_CLEARANCE_MAX_SCALE).dp,
+            frameLyricsBottomClearance(showControls = true, hasProgress = true, uiScale = 3f),
+        )
         val tvBase = TV_OVERSCAN_VERTICAL / 2
         assertEquals(
             tvBase + FRAME_PROGRESS_THIN_CLEARANCE_DP.dp,
@@ -60,6 +64,10 @@ class FrameProgressBarTest {
         assertEquals(
             tvBase + FRAME_PROGRESS_TV_CONTROLS_CLEARANCE_DP.dp,
             frameLyricsBottomClearance(showControls = true, hasProgress = true, uiScale = 1f, baseBottomPadding = tvBase, tvMode = true),
+        )
+        assertEquals(
+            (FRAME_PROGRESS_TV_CONTROLS_CLEARANCE_DP * FRAME_PROGRESS_CLEARANCE_MAX_SCALE).dp,
+            frameLyricsBottomClearance(showControls = true, hasProgress = true, uiScale = 3f, tvMode = true),
         )
     }
 }

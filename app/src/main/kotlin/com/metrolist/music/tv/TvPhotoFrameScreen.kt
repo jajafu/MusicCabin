@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -33,9 +35,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +68,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
@@ -360,7 +365,6 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
                 showControls = showControls,
                 hasProgress = hasProgress && overlayOverlaysHidden,
                 uiScale = uiScale,
-                baseBottomPadding = TV_OVERSCAN_VERTICAL / 2,
                 tvMode = true,
             ),
             animationSpec = tween(200),
@@ -370,7 +374,6 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
             FrameLyricsOverlay(
                 uiScale = uiScale,
                 s2tEnabled = state.settings.s2tEnabled,
-                extraHorizontalPadding = TV_OVERSCAN_HORIZONTAL / 2,
                 extraBottomPadding = lyricsBottomPadding,
                 previewPositionMs = scrubPreviewMs,
             )
@@ -393,14 +396,10 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
             Column(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.84f), Color.Black.copy(alpha = 0.6f), Color.Transparent)))
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                     .verticalScroll(rememberScrollState())
-                    .padding(
-                        start = TV_OVERSCAN_HORIZONTAL,
-                        end = TV_OVERSCAN_HORIZONTAL,
-                        top = TV_OVERSCAN_VERTICAL,
-                        bottom = 14.dp * uiScale,
-                    ),
-                verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
+                    .padding(start = 4.dp * uiScale, end = 4.dp * uiScale, top = 4.dp * uiScale, bottom = 0.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp * uiScale),
             ) {
                 FrameOverlayContent(
                     uiScale = uiScale,
@@ -629,57 +628,59 @@ private fun FrameOverlayContent(
                 }
             }
         }
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(FRAME_ICON_SPACING_DP.dp * uiScale),
-            verticalArrangement = Arrangement.spacedBy(FRAME_ROW_SPACING_DP.dp * uiScale),
-        ) {
-            FrameIcon(R.drawable.skip_previous, stringResource(R.string.photo_frame_previous), uiScale, enabled = canControl && canPrevious, onFocused = { focusedLabel = it }) { connection?.seekToPrevious() }
-            FrameIcon(
-                if (isPlaying) R.drawable.pause else R.drawable.play,
-                stringResource(if (isPlaying) R.string.photo_frame_pause else R.string.photo_frame_play),
-                uiScale,
-                enabled = canControl,
-                autoFocus = canControl && !suppressAutoFocus,
-                focusRequester = if (canControl) primaryFocusRequester else null,
-                onFocused = { focusedLabel = it },
-            ) { connection?.togglePlayPause() }
-            FrameIcon(R.drawable.skip_next, stringResource(R.string.photo_frame_next), uiScale, enabled = canControl && canNext, onFocused = { focusedLabel = it }) { connection?.seekToNext() }
-            FrameIcon(R.drawable.arrow_back, stringResource(R.string.photo_frame_previous_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onPreviousPhoto)
-            FrameIcon(R.drawable.arrow_forward, stringResource(R.string.photo_frame_next_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onNextPhoto)
-            if (showLyrics) {
-                FrameIcon(R.drawable.lyrics, stringResource(R.string.switch_lyrics_source), uiScale, enabled = canControl, onFocused = { focusedLabel = it }, onClick = onSwitchLyrics)
-                FrameIcon(R.drawable.remove, stringResource(R.string.lyrics_offset_decrease), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(-50) })
-                FrameIcon(R.drawable.add, stringResource(R.string.lyrics_offset_increase), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(50) })
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(FRAME_ICON_SPACING_DP.dp * uiScale),
+                verticalArrangement = Arrangement.spacedBy(FRAME_ROW_SPACING_DP.dp * uiScale),
+            ) {
+                FrameIcon(R.drawable.skip_previous, stringResource(R.string.photo_frame_previous), uiScale, enabled = canControl && canPrevious, onFocused = { focusedLabel = it }) { connection?.seekToPrevious() }
+                FrameIcon(
+                    if (isPlaying) R.drawable.pause else R.drawable.play,
+                    stringResource(if (isPlaying) R.string.photo_frame_pause else R.string.photo_frame_play),
+                    uiScale,
+                    enabled = canControl,
+                    autoFocus = canControl && !suppressAutoFocus,
+                    focusRequester = if (canControl) primaryFocusRequester else null,
+                    onFocused = { focusedLabel = it },
+                ) { connection?.togglePlayPause() }
+                FrameIcon(R.drawable.skip_next, stringResource(R.string.photo_frame_next), uiScale, enabled = canControl && canNext, onFocused = { focusedLabel = it }) { connection?.seekToNext() }
+                FrameIcon(R.drawable.arrow_back, stringResource(R.string.photo_frame_previous_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onPreviousPhoto)
+                FrameIcon(R.drawable.arrow_forward, stringResource(R.string.photo_frame_next_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onNextPhoto)
+                if (showLyrics) {
+                    FrameIcon(R.drawable.lyrics, stringResource(R.string.switch_lyrics_source), uiScale, enabled = canControl, onFocused = { focusedLabel = it }, onClick = onSwitchLyrics)
+                    FrameIcon(R.drawable.remove, stringResource(R.string.lyrics_offset_decrease), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(-50) })
+                    FrameIcon(R.drawable.add, stringResource(R.string.lyrics_offset_increase), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(50) })
+                }
+                FrameIcon(
+                    icon = if (vocalReduction) R.drawable.mic_off else R.drawable.mic,
+                    label = vocalToggleLabel,
+                    uiScale = uiScale,
+                    enabled = !isCasting,
+                    active = vocalReduction && !isCasting,
+                    onFocused = { focusedLabel = it },
+                    onClick = {
+                        val next = VocalReductionController.toggle()
+                        vocalFeedbackText = when {
+                            next && isMonoInput -> vocalMonoHint
+                            next -> vocalAccompanimentLabel
+                            else -> vocalOriginalLabel
+                        }
+                        vocalFeedbackTick++
+                    },
+                )
+                // Photo selection lives in the in-frame settings dialog; no shortcut here.
+                FrameIcon(
+                    R.drawable.settings,
+                    stringResource(R.string.photo_frame_settings),
+                    uiScale,
+                    autoFocus = !canControl && !suppressAutoFocus,
+                    focusRequester = if (!canControl) primaryFocusRequester else null,
+                    onFocused = { focusedLabel = it },
+                    onClick = onSettings,
+                )
+                FrameIcon(R.drawable.fullscreen, hideControlsLabel, uiScale, onFocused = { focusedLabel = it }, onClick = onHideControls)
             }
-            FrameIcon(
-                icon = if (vocalReduction) R.drawable.mic_off else R.drawable.mic,
-                label = vocalToggleLabel,
-                uiScale = uiScale,
-                enabled = !isCasting,
-                active = vocalReduction && !isCasting,
-                onFocused = { focusedLabel = it },
-                onClick = {
-                    val next = VocalReductionController.toggle()
-                    vocalFeedbackText = when {
-                        next && isMonoInput -> vocalMonoHint
-                        next -> vocalAccompanimentLabel
-                        else -> vocalOriginalLabel
-                    }
-                    vocalFeedbackTick++
-                },
-            )
-            // Photo selection lives in the in-frame settings dialog; no shortcut here.
-            FrameIcon(
-                R.drawable.settings,
-                stringResource(R.string.photo_frame_settings),
-                uiScale,
-                autoFocus = !canControl && !suppressAutoFocus,
-                focusRequester = if (!canControl) primaryFocusRequester else null,
-                onFocused = { focusedLabel = it },
-                onClick = onSettings,
-            )
-            FrameIcon(R.drawable.fullscreen, hideControlsLabel, uiScale, onFocused = { focusedLabel = it }, onClick = onHideControls)
         }
         val statusPill = (if (showVocalFeedback) vocalFeedbackText else null) ?: offsetLabel ?: focusedLabel.takeUnless { hideFocusedLabel }
         if (!statusPill.isNullOrBlank()) {

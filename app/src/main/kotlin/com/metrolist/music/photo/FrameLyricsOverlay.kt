@@ -72,15 +72,25 @@ const val FRAME_TEXT_BASELINE_SCALE = 1f
 /** Phone-size lyric scale relative to the Material typography base. */
 const val FRAME_LYRICS_BASELINE_SCALE = 1f
 
-/** Phone-size scale for the control row: meets Android 48dp minimum touch targets. */
-const val FRAME_ICON_BUTTON_BASELINE_DP = 48f
-const val FRAME_ICON_BASELINE_DP = 28f
+/**
+ * Phone-size scale for the control row. Buttons are 40dp (80dp at 2x uiScale)
+ * with 32dp glyphs; the tighter padding keeps the icon strip compact while
+ * the scaled-up size on head units and TVs stays an easy touch target.
+ */
+const val FRAME_ICON_BUTTON_BASELINE_DP = 40f
+const val FRAME_ICON_BASELINE_DP = 32f
 
-/** Horizontal gap between control-row icons (meets 8dp touch spacing guidance). */
-const val FRAME_ICON_SPACING_DP = 8f
+/**
+ * Horizontal gap between control-row icons. Kept tight so the icon strip stays
+ * compact across 1x phones, car head units, and Android TV.
+ */
+const val FRAME_ICON_SPACING_DP = 3f
 
-/** Vertical gap between the information row (clock/song/artist) and the control row. */
-const val FRAME_ROW_SPACING_DP = 8f
+/**
+ * Vertical gap between the information row (clock/song/artist) and the control row,
+ * and between wrapped control rows.
+ */
+const val FRAME_ROW_SPACING_DP = 2.5f
 
 /** No vertical lift: control glyphs stay centered in their touch targets. */
 const val FRAME_CONTROL_ICON_LIFT_DP = 0f
@@ -312,8 +322,8 @@ fun BoxScope.FrameLyricsOverlay(
             .padding(
                 start = 24.dp * uiScale + extraHorizontalPadding,
                 end = 24.dp * uiScale + extraHorizontalPadding,
-                top = 18.dp * uiScale,
-                bottom = 10.dp * uiScale + extraBottomPadding,
+                top = 6.dp * uiScale,
+                bottom = 6.dp * uiScale + extraBottomPadding,
             ),
         contentAlignment = Alignment.Center,
     ) {

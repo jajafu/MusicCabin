@@ -338,8 +338,8 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
                     ) { showControls = false }
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 12.dp * uiScale, end = 12.dp * uiScale, top = 8.dp * uiScale, bottom = 14.dp * uiScale),
-                verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
+                    .padding(start = 4.dp * uiScale, end = 4.dp * uiScale, top = 4.dp * uiScale, bottom = 0.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp * uiScale),
             ) {
                 FrameOverlayContent(
                     uiScale = uiScale,

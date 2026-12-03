@@ -85,6 +85,7 @@ internal const val FRAME_PROGRESS_THIN_HEIGHT_DP = 3f
 internal const val FRAME_PROGRESS_THIN_CLEARANCE_DP = 8f
 internal const val FRAME_PROGRESS_CONTROLS_CLEARANCE_DP = 32f
 internal const val FRAME_PROGRESS_TV_CONTROLS_CLEARANCE_DP = 56f
+internal const val FRAME_PROGRESS_CLEARANCE_MAX_SCALE = 1.5f
 private const val FRAME_PROGRESS_POLL_MS = 200L
 private const val LOCAL_POST_SEEK_GRACE_MS = 400L
 private const val CAST_POST_SEEK_GRACE_MS = 1500L
@@ -123,7 +124,8 @@ internal fun frameLyricsBottomClearance(
 ): Dp = when {
     !hasProgress -> baseBottomPadding
     showControls -> {
-        val barAllowance = (if (tvMode) FRAME_PROGRESS_TV_CONTROLS_CLEARANCE_DP else FRAME_PROGRESS_CONTROLS_CLEARANCE_DP).dp * uiScale
+        val barScale = uiScale.coerceIn(1f, FRAME_PROGRESS_CLEARANCE_MAX_SCALE)
+        val barAllowance = (if (tvMode) FRAME_PROGRESS_TV_CONTROLS_CLEARANCE_DP else FRAME_PROGRESS_CONTROLS_CLEARANCE_DP).dp * barScale
         baseBottomPadding + barAllowance
     }
     else -> baseBottomPadding + FRAME_PROGRESS_THIN_CLEARANCE_DP.dp
@@ -354,15 +356,15 @@ internal fun BoxScope.FrameBottomProgressOverlay(
                 ) { /* Consume taps so interacting near the progress bar does not hide controls. */ }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .padding(
-                    start = 14.dp * uiScale,
-                    end = 14.dp * uiScale,
+                    start = 14.dp * clampedScale,
+                    end = 14.dp * clampedScale,
                     bottom = 2.dp,
                 ),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(10.dp * uiScale),
+                horizontalArrangement = Arrangement.spacedBy(10.dp * clampedScale),
             ) {
                 Text(
                     text = makeTimeString(displayedPositionMs),
@@ -603,9 +605,10 @@ internal fun BoxScope.TvFrameBottomProgressOverlay(
             blurRadius = 4f,
         )
     }
+    val tvBarScale = uiScale.coerceIn(1f, FRAME_PROGRESS_CLEARANCE_MAX_SCALE)
     val timeStyle = MaterialTheme.typography.titleMedium.copy(
         fontFeatureSettings = "tnum",
-        fontSize = MaterialTheme.typography.titleMedium.fontSize * uiScale.coerceIn(1f, 1.5f),
+        fontSize = MaterialTheme.typography.titleMedium.fontSize * tvBarScale,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         shadow = textShadow,
     )
@@ -703,7 +706,7 @@ internal fun BoxScope.TvFrameBottomProgressOverlay(
                         Modifier
                     },
                 )
-                .padding(horizontal = 14.dp * uiScale, vertical = 6.dp)
+                .padding(horizontal = 14.dp * tvBarScale, vertical = 6.dp)
                 .semantics {
                     contentDescription = seekBarLabel
                     progressBarRangeInfo = ProgressBarRangeInfo(
@@ -747,7 +750,7 @@ internal fun BoxScope.TvFrameBottomProgressOverlay(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp * uiScale),
+                horizontalArrangement = Arrangement.spacedBy(12.dp * tvBarScale),
             ) {
                 Text(
                     text = makeTimeString(displayedPositionMs),

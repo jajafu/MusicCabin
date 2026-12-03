@@ -4,6 +4,18 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.16
+
+### 中文
+
+- 恢復相框 KTV（FOSS 相框 KTV、GMS 相框 KTV 2 與 Android TV 相框 KTV）原本的緊湊控制列按鈕與行距配置：按鈕基準恢復為 40dp、圖示 32dp、水平間距 3dp、列距 2.5dp（並取消 1x 下 Material 48dp 強制撐大），移除控制列中佔用寬度與製造大間距的分組分隔線，同時將頂部控制區外距恢復為 4dp 基準（含 TV 版），避免在車機或 TV 開啟自動縮放上限 3x 時按鈕間距過大、折行壓到歌詞。
+- 恢復底部歌詞區上下內距為 6dp 基準，並將進度條展開時的歌詞底部避讓倍率上限對齊進度條實際縮放上限（1.5x），避免 3x 縮放時歌詞與進度條之間出現過大空白；版本 code 342，無資料庫 schema 變更。
+
+### English
+
+- Restored the pre-13.8.14 compact control-bar sizing and spacing across all Photo Frame KTV screens (FOSS Photo Frame KTV, GMS Photo Frame KTV 2, and Android TV Photo Frame KTV): 40dp buttons with 32dp icons (without the forced 48dp floor at 1x), 3dp horizontal icon gap, 2.5dp row spacing, no width-consuming dividers in the control strip, and 4dp baseline top overlay padding (including on TV) so 1x stays tight and 3x on car head units/TV no longer explodes spacing or wraps onto the lyrics.
+- Restored the compact 6dp baseline vertical padding on the bottom lyrics overlay and capped the progress-bar lyrics clearance scale at 1.5x to match the bar's own visual scale cap, eliminating excessive blank gap above the seek bar at 3x; version code 342, no database schema change.
+
 ## 13.8.15
 
 ### 中文
