@@ -4,6 +4,24 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.17
+
+### 中文
+
+- 修正 Android TV 版「播放佇列（Queue）」無法加入喜愛歌曲的問題：播放佇列中的每一首歌曲（含目前正在播放的曲目）皆補上愛心（喜愛／取消喜愛）與加入歌單按鈕，與搜尋、收藏、歌單詳情頁一致，並在底部播放列新增目前播放歌曲的愛心快捷按鈕。
+- TV 版歌曲列（包含播放佇列、搜尋、收藏與歌單詳情）新增長按支援（遙控器長按 OK／Enter 或觸控長按），長按即可直接切換喜愛狀態並顯示即時提示，不再需要猜測或跳離目前頁面；播放佇列在目前歌曲已於畫面內時也不再強制重捲造成焦點偏移。
+- TV 版「收藏 → 喜愛歌曲」改為依加入喜愛時間由新到舊排序（與手機版一致），剛加入喜愛的歌曲會立即顯示在清單最上方。
+- 精簡 Android TV 版頂部標題與左側導覽列版面：縮小「MusicCabin」與各頁面標題字級與上下留白，緊縮左側選單項目的高度與間距以一次顯示更多選項；將「停止並退出」改為固定在最上方（首頁上方），並將「相框 KTV」移至首頁正下方。
+- 最佳化相框 KTV（含 TV 版、手機／車機版與相框 KTV 2 本機及 Google Drive 雲端）首次開啟與多照片（200+ 張）載入效能：移除主執行緒對所有照片逐一執行 `File.canonicalFile` 的同步磁碟 I/O（含 TV 設定頁缺漏的 `remember`），將 `PhotoCatalog` 與 `LocalPhotoCatalog` 改為先發佈已存索引、以批次 SQL 一次驗證 MediaStore 照片並在釋放鎖與不阻塞 `busy` 狀態下併發完成背景檢查（同時修正 `LocalPhotoFrameViewModel.clearReceived()` 逐張重寫 DataStore），讓 `DriveImageCache` 全量掃描／建立索引時不再鎖住 `indexAccess` 阻塞前景快取讀取且跳過已索引項目，並將 OpenCC 歌詞簡轉繁移至背景執行緒，解決低階 Android TV 首次開啟相框 KTV 卡頓十餘秒無法移動選單的問題；版本 code 343，無資料庫 schema 變更。
+
+### English
+
+- Fixed Android TV Queue rows having no way to like songs: every queued track (including the currently playing track) now exposes D-pad-accessible Like (heart) and Add-to-playlist buttons matching Search, Library, and Playlist detail screens, and the bottom Now Playing bar also adds a quick heart toggle for the active track.
+- Added long-press support (TV remote OK/Enter hold and touch/pointer long-press) across TV song rows (Queue, Search, Library, and Playlist detail) to toggle liked status directly with an immediate confirmation toast, and stopped auto-scrolling the Queue list when the active item is already visible so D-pad focus stays anchored.
+- Changed TV Library → Liked songs to sort newest-first (matching the mobile default) so newly liked tracks appear immediately at the top of the list.
+- Refined the Android TV top header and sidebar layout: tightened the `MusicCabin` and page title sizing and vertical padding, made sidebar navigation items more compact so more options fit at once, pinned "Stop and exit" at the top above Home instead of at the bottom, and moved "Photo frame KTV" directly below Home.
+- Eliminated the 15–20s first-open freeze and multi-photo (200+) startup stalls across TV Photo Frame KTV, mobile Photo Frame KTV, and Photo Frame KTV 2 (both local and Google Drive): replaced per-photo main-thread `File.canonicalFile` syscalls in `isImportedUri` with cached in-memory path normalization (plus missing `remember` in TV settings), batched MediaStore photo validation into single collection queries and released catalog mutex/`busy` locks during background validation in both `PhotoCatalog` and `LocalPhotoCatalog` (plus batch `removeSources` for `LocalPhotoFrameViewModel.clearReceived()`), stopped `DriveImageCache` background scans/indexing from holding `indexAccess` across disk validation or re-validating already-indexed entries, stabilized the TV slideshow session across bounds backfill, and moved OpenCC Simplified-to-Traditional lyrics conversion off the main thread; version code 343, no database schema change.
+
 ## 13.8.16
 
 ### 中文

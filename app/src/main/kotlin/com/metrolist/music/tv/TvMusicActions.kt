@@ -5,6 +5,8 @@
 
 package com.metrolist.music.tv
 
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,9 +23,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
 import androidx.room.withTransaction
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.Artist
@@ -35,6 +39,7 @@ import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.PlaylistSongMap
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SongEntity
+import com.metrolist.music.extensions.metadata
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.utils.SyncUtils
@@ -63,12 +68,44 @@ fun Song.toSongItem(): SongItem =
         duration = song.duration.takeIf { it >= 0 },
     )
 
+internal fun MediaItem.toTvSongItem(): SongItem? {
+    val meta = metadata
+    if (meta != null && meta.id.isNotBlank()) return meta.toYTItem()
+    val id = mediaId.takeIf { it.isNotBlank() } ?: return null
+    val title = mediaMetadata.title?.toString().orEmpty()
+    val artistName = mediaMetadata.artist?.toString().orEmpty()
+    val artists =
+        if (artistName.isBlank()) {
+            emptyList()
+        } else {
+            listOf(Artist(name = artistName, id = null))
+        }
+    return SongItem(
+        id = id,
+        title = title,
+        artists = artists,
+        thumbnail = mediaMetadata.artworkUri?.toString().orEmpty(),
+        explicit = false,
+    )
+}
+
+internal fun tvShowLikeToast(context: Context, title: String, liked: Boolean) {
+    val message = tvLocalizedString(
+        context,
+        if (liked) R.string.tv_liked_song_added else R.string.tv_liked_song_removed,
+        if (liked) R.string.tv_liked_song_added_zh_tw else R.string.tv_liked_song_removed_zh_tw,
+        title,
+    )
+    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+}
+
 /** Toggle the liked state of an online song, mirroring YouTubeSongMenu. */
 fun tvToggleSongLike(
     scope: CoroutineScope,
     database: MusicDatabase,
     syncUtils: SyncUtils,
     song: SongItem,
+    onToggled: ((liked: Boolean) -> Unit)? = null,
 ) {
     scope.launch(Dispatchers.IO) {
         var liked: SongEntity? = null
@@ -76,13 +113,19 @@ fun tvToggleSongLike(
             val existing = getSongByIdBlocking(song.id)
             liked =
                 if (existing == null) {
-                    insert(song.toMediaMetadata(), SongEntity::toggleLike)
-                    song.toMediaMetadata().toSongEntity().toggleLike()
+                    val metadata = song.toMediaMetadata()
+                    insert(metadata, SongEntity::toggleLike)
+                    getSongByIdBlocking(song.id)?.song ?: metadata.toSongEntity().toggleLike()
                 } else {
                     existing.song.toggleLike().also { update(it) }
                 }
         }
-        liked?.let { syncUtils.likeSong(it) }
+        liked?.let { updated ->
+            syncUtils.likeSong(updated)
+            if (onToggled != null) {
+                withContext(Dispatchers.Main) { onToggled(updated.liked) }
+            }
+        }
     }
 }
 
@@ -240,8 +283,9 @@ internal fun TvRowIconButton(
 }
 
 /**
- * A song row with D-pad friendly actions: tap the row to play, heart to
- * like/unlike, plus to add to a playlist, optional cross to remove.
+ * A song row with D-pad friendly actions: tap the row to play, long-press
+ * or press the heart button to like/unlike, plus to add to a playlist,
+ * optional minus to remove.
  */
 @Composable
 internal fun TvOnlineSongRow(
@@ -255,26 +299,34 @@ internal fun TvOnlineSongRow(
     onAddToPlaylist: () -> Unit,
     onRemove: (() -> Unit)? = null,
 ) {
-    val dbSong by database.song(song.id).collectAsStateWithLifecycle(initialValue = null)
+    val context = LocalContext.current
+    val dbSongFlow = remember(database, song.id) { database.song(song.id) }
+    val dbSong by dbSongFlow.collectAsStateWithLifecycle(initialValue = null)
     val liked = dbSong?.song?.liked == true
     val likeLabel = tvLocalizedString(
         if (liked) R.string.tv_unlike_song else R.string.tv_like_song,
         if (liked) R.string.tv_unlike_song_zh_tw else R.string.tv_like_song_zh_tw,
     )
     val removeLabel = tvLocalizedString(R.string.tv_remove_song, R.string.tv_remove_song_zh_tw)
+    val toggleLike = {
+        tvToggleSongLike(scope, database, syncUtils, song) { isLiked ->
+            tvShowLikeToast(context, song.title, isLiked)
+        }
+    }
     TvSongRow(
         title = song.title,
         artists = song.artists.joinToString { it.name },
         thumbnailUrl = song.thumbnail.resize(160, 160),
         enabled = enabled,
         onClick = onPlay,
+        onLongClick = toggleLike,
     ) {
         TvRowIconButton(
             icon = if (liked) R.drawable.favorite else R.drawable.favorite_border,
             description = likeLabel,
             active = liked,
         ) {
-            tvToggleSongLike(scope, database, syncUtils, song)
+            toggleLike()
         }
         TvRowIconButton(icon = R.drawable.playlist_add, description = addLabel) {
             onAddToPlaylist()
@@ -299,28 +351,103 @@ internal fun TvLocalSongRow(
     onAddToPlaylist: (SongItem) -> Unit,
     onRemove: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val liked = song.song.liked
     val likeLabel = tvLocalizedString(
         if (liked) R.string.tv_unlike_song else R.string.tv_like_song,
         if (liked) R.string.tv_unlike_song_zh_tw else R.string.tv_like_song_zh_tw,
     )
     val removeLabel = tvLocalizedString(R.string.tv_remove_song, R.string.tv_remove_song_zh_tw)
+    val toggleLike = {
+        tvToggleSongLike(scope, database, syncUtils, song.toSongItem()) { isLiked ->
+            tvShowLikeToast(context, song.title, isLiked)
+        }
+    }
     TvSongRow(
         title = song.title,
         artists = song.orderedArtists.joinToString { it.name },
         thumbnailUrl = song.thumbnailUrl?.resize(160, 160),
         enabled = enabled,
         onClick = onPlay,
+        onLongClick = toggleLike,
     ) {
         TvRowIconButton(
             icon = if (liked) R.drawable.favorite else R.drawable.favorite_border,
             description = likeLabel,
             active = liked,
         ) {
-            tvToggleSongLike(scope, database, syncUtils, song.toSongItem())
+            toggleLike()
         }
         TvRowIconButton(icon = R.drawable.playlist_add, description = addLabel) {
             onAddToPlaylist(song.toSongItem())
+        }
+        if (onRemove != null) {
+            TvRowIconButton(icon = R.drawable.remove, description = removeLabel) {
+                onRemove()
+            }
+        }
+    }
+}
+
+/**
+ * Queue song row with heart (like/unlike), add-to-playlist, optional remove,
+ * and long-press like support so every queued track (including the active one)
+ * can be saved from the Queue screen.
+ */
+@Composable
+internal fun TvQueueSongRow(
+    item: MediaItem,
+    database: MusicDatabase,
+    syncUtils: SyncUtils,
+    scope: CoroutineScope,
+    enabled: Boolean,
+    selected: Boolean,
+    addLabel: String,
+    removeLabel: String,
+    onPlay: () -> Unit,
+    onAddToPlaylist: (SongItem) -> Unit,
+    onRemove: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val songItem = remember(item) { item.toTvSongItem() }
+    val dbSongFlow = remember(database, songItem?.id) { database.song(songItem?.id) }
+    val dbSong by dbSongFlow.collectAsStateWithLifecycle(initialValue = null)
+    val liked = dbSong?.song?.liked == true
+    val likeLabel = tvLocalizedString(
+        if (liked) R.string.tv_unlike_song else R.string.tv_like_song,
+        if (liked) R.string.tv_unlike_song_zh_tw else R.string.tv_like_song_zh_tw,
+    )
+    val title = item.mediaMetadata.title?.toString().orEmpty()
+    val toggleLike: (() -> Unit)? =
+        if (songItem != null) {
+            {
+                tvToggleSongLike(scope, database, syncUtils, songItem) { isLiked ->
+                    tvShowLikeToast(context, songItem.title.ifBlank { title }, isLiked)
+                }
+            }
+        } else {
+            null
+        }
+    TvSongRow(
+        title = title,
+        artists = item.mediaMetadata.artist?.toString().orEmpty(),
+        thumbnailUrl = item.mediaMetadata.artworkUri?.toString()?.resize(160, 160),
+        enabled = enabled,
+        selected = selected,
+        onClick = onPlay,
+        onLongClick = toggleLike,
+    ) {
+        if (songItem != null) {
+            TvRowIconButton(
+                icon = if (liked) R.drawable.favorite else R.drawable.favorite_border,
+                description = likeLabel,
+                active = liked,
+            ) {
+                toggleLike?.invoke()
+            }
+            TvRowIconButton(icon = R.drawable.playlist_add, description = addLabel) {
+                onAddToPlaylist(songItem)
+            }
         }
         if (onRemove != null) {
             TvRowIconButton(icon = R.drawable.remove, description = removeLabel) {

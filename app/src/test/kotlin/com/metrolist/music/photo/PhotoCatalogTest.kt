@@ -233,6 +233,65 @@ class PhotoCatalogTest {
         assertFalse(catalog.state.value.sources.single().unavailable)
     }
 
+    @Test
+    fun `updateSettings does not block on in-flight initialize validation and is preserved`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        documents.pickedGate = gate
+        preferences.updateData {
+            mutablePreferencesOf(
+                stringPreferencesKey("photo_frame_sources_v1") to Json.encodeToString(
+                    listOf(FrameSource(image.toString(), "one", FrameSelectionType.PICKED_PHOTO)),
+                ),
+            )
+        }
+        val catalog = catalog()
+        val job = launch { catalog.initialize() }
+        try {
+            withTimeout(10_000) {
+                catalog.state.first { it.initialized }
+            }
+            withTimeout(5_000) {
+                catalog.updateSettings(FrameSettings(intervalSeconds = 30, showClock = false))
+            }
+            assertEquals(30, catalog.state.value.settings.intervalSeconds)
+            assertFalse(catalog.state.value.settings.showClock)
+        } finally {
+            gate.complete(Unit)
+        }
+        job.join()
+        // Completing validation must not overwrite the settings updated while validation was running.
+        assertEquals(30, catalog.state.value.settings.intervalSeconds)
+        assertFalse(catalog.state.value.settings.showClock)
+        assertEquals("photo", catalog.state.value.sources.single().name)
+    }
+
+    @Test
+    fun `batch MediaStore validation skips per-photo picked and bounds calls`() = runBlocking {
+        val mediaUri = Uri.parse("content://media/external_primary/images/media/42")
+        documents.batchedResults[mediaUri.toString()] = FrameValidatedDocument(
+            uri = mediaUri.toString(),
+            name = "holiday.jpg",
+            width = 1920,
+            height = 1080,
+        )
+        documents.readError = IOException("Per-photo picked must not run for batch-validated MediaStore rows")
+        preferences.updateData {
+            mutablePreferencesOf(
+                stringPreferencesKey("photo_frame_sources_v1") to Json.encodeToString(
+                    listOf(FrameSource(mediaUri.toString(), "old", FrameSelectionType.PICKED_PHOTO)),
+                ),
+            )
+        }
+        val catalog = catalog(boundsReader = { error("Bounds must not be re-read when MediaStore returns dimensions") })
+        catalog.initialize()
+        val source = catalog.state.value.sources.single()
+        assertEquals("holiday.jpg", source.name)
+        assertEquals(1920, source.width)
+        assertEquals(1080, source.height)
+        assertFalse(source.unavailable)
+        assertEquals(1, catalog.state.value.photos.size)
+    }
+
     private fun manifest() = PhotoFrameManifest(File(temporary.root, "index.json"))
 
     // Device-shaped file URI (forward slashes): the app stores file.toUri()
@@ -274,12 +333,16 @@ class PhotoCatalogTest {
         var scanCalls = 0
         var childCount = 1
         var pickedGate: CompletableDeferred<Unit>? = null
+        val batchedResults = hashMapOf<String, FrameValidatedDocument>()
 
         override fun hasPersistedRead(uri: Uri) = uri in granted
         override fun persistRead(uri: Uri): Boolean {
             if (persistable) granted.add(uri)
             return persistable
         }
+
+        override suspend fun batchValidateMediaStore(uris: List<Uri>): Map<String, FrameValidatedDocument> =
+            uris.mapNotNull { uri -> batchedResults[uri.toString()]?.let { uri.toString() to it } }.toMap()
 
         override suspend fun picked(uri: Uri): FrameDocument {
             pickedGate?.await()

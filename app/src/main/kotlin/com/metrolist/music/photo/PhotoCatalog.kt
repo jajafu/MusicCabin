@@ -17,6 +17,9 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +28,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
@@ -59,21 +64,61 @@ class PhotoCatalog internal constructor(
     private var folderPhotos = emptyList<FramePhoto>()
     private var scannedFolders = emptySet<String>()
     private val failedPhotos = hashSetOf<String>()
+    private var mutationVersion = 0L
 
-    suspend fun initialize() = operation(initializeFirst = false) {
-        if (!state.value.initialized) initializeLocked()
+    private data class PendingInitialization(
+        val rawSources: List<FrameSource>,
+        val trustedSources: List<FrameSource>,
+        val damaged: Boolean,
+        val readDamaged: Boolean,
+        val version: Long,
+    )
+
+    suspend fun initialize(): Unit = withContext(Dispatchers.IO) {
+        val pending = mutex.withLock {
+            try {
+                if (state.value.initialized) return@withLock null
+                prepareInitializeLocked()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: SecurityException) {
+                setError(FrameError.PERMISSION)
+                null
+            } catch (_: IOException) {
+                setError(FrameError.STORAGE)
+                null
+            } catch (_: SerializationException) {
+                setError(FrameError.MANIFEST)
+                null
+            }
+        } ?: return@withContext
+        completeValidation(pending)
     }
 
     suspend fun addPhotos(uris: List<Uri>) = operation {
+        val distinct = uris.distinct()
+        val batched = documents.batchValidateMediaStore(distinct)
         val sources = state.value.sources.associateByTo(linkedMapOf()) { it.uri }
-        for (uri in uris.distinct()) {
+        for (uri in distinct) {
             currentCoroutineContext().ensureActive()
+            val uriString = uri.toString()
+            val batchDoc = batched[uriString]
+            if (batchDoc != null) {
+                val (width, height) = if (batchDoc.width > 0 && batchDoc.height > 0) {
+                    batchDoc.width to batchDoc.height
+                } else {
+                    readBounds(uriString)
+                }
+                sources[uriString] = FrameSource(uriString, batchDoc.name, FrameSelectionType.PICKED_PHOTO, photoCount = 1, scanned = true, width = width, height = height)
+                failedPhotos.remove(uriString)
+                continue
+            }
             try {
                 documents.persistRead(uri)
                 val photo = documents.picked(uri)
-                val (width, height) = readBounds(uri.toString())
-                sources[uri.toString()] = FrameSource(uri.toString(), photo.name, FrameSelectionType.PICKED_PHOTO, photoCount = 1, scanned = true, width = width, height = height)
-                failedPhotos.remove(uri.toString())
+                val (width, height) = readBounds(uriString)
+                sources[uriString] = FrameSource(uriString, photo.name, FrameSelectionType.PICKED_PHOTO, photoCount = 1, scanned = true, width = width, height = height)
+                failedPhotos.remove(uriString)
             } catch (error: Exception) {
                 rethrowCancellation(error)
                 setError(sourceError(error))
@@ -99,7 +144,8 @@ class PhotoCatalog internal constructor(
 
     suspend fun importSources(sources: List<FrameSource>) = operation {
         val existing = state.value.sources.mapTo(hashSetOf()) { it.uri }
-        val additions = sources.distinctBy { it.uri }.filter { it.uri !in existing }.map { validate(it) }
+        val candidates = sources.distinctBy { it.uri }.filter { it.uri !in existing }.map { trustedBase(it) }
+        val additions = validateSources(candidates)
         if (additions.isNotEmpty()) saveSources(state.value.sources + additions)
     }
 
@@ -120,6 +166,7 @@ class PhotoCatalog internal constructor(
     }
 
     suspend fun markUnreadable(uri: String) = operation {
+        mutationVersion++
         failedPhotos.add(uri)
         val affected = state.value.sources.map { source ->
             val members = if (source.type == FrameSelectionType.PICKED_PHOTO) listOf(source.uri)
@@ -165,7 +212,7 @@ class PhotoCatalog internal constructor(
         0 to 0
     }
 
-    private suspend fun initializeLocked() {
+    private suspend fun prepareInitializeLocked(): PendingInitialization {
         val stored = preferences.data.first()
         var damaged = false
         val sources = try {
@@ -184,9 +231,9 @@ class PhotoCatalog internal constructor(
         val folderUris = sources.filter { it.type == FrameSelectionType.FOLDER }.mapTo(hashSetOf()) { it.uri }
         folderPhotos = read.manifest.photos.filter { it.sourceUri in folderUris }
         scannedFolders = read.manifest.scannedFolders.intersect(folderUris)
-        // Publish the stored index first so first paint isn't gated on
-        // validation: playback can start decoding while the checks below run.
-        // Corrections (revoked grants, missing files) land right after.
+        // Publish the stored index first and release the mutex before validating
+        // sources so first paint, D-pad navigation, and settings changes never
+        // wait behind hundreds of file checks.
         val trusted = sources.map { trustedBase(it) }
         mutableState.value = FrameCatalogState(
             sources = trusted,
@@ -195,25 +242,106 @@ class PhotoCatalog internal constructor(
             error = if (damaged || read.damaged) FrameError.MANIFEST else null,
             initialized = true,
         )
-        val checked = sources.map { validate(it) }
-        if (checked.zip(sources).any { (new, old) -> new.width != old.width || new.height != old.height }) {
-            // Persist the one-time bounds backfill so later starts trust the index.
-            withContext(NonCancellable) {
-                preferences.edit { it[SourcesKey] = json.encodeToString(checked) }
+        return PendingInitialization(sources, trusted, damaged, read.damaged, mutationVersion)
+    }
+
+    private suspend fun completeValidation(pending: PendingInitialization) {
+        val checked = try {
+            validateSources(pending.trustedSources)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: SecurityException) {
+            setError(FrameError.PERMISSION)
+            return
+        } catch (_: IOException) {
+            setError(FrameError.STORAGE)
+            return
+        } catch (_: SerializationException) {
+            setError(FrameError.MANIFEST)
+            return
+        }
+        mutex.withLock {
+            val current = mutableState.value
+            if (mutationVersion != pending.version) {
+                // Another mutation (add/remove/rescan) ran while validation was in flight.
+                // Only merge backfilled bounds into matching entries without clobbering newer state.
+                val checkedByUri = checked.associateBy { it.uri }
+                var backfilled = false
+                val merged = current.sources.map { existing ->
+                    val validated = checkedByUri[existing.uri] ?: return@map existing
+                    if (existing.width == 0 && existing.height == 0 && validated.width > 0 && validated.height > 0) {
+                        backfilled = true
+                        existing.copy(width = validated.width, height = validated.height)
+                    } else {
+                        existing
+                    }
+                }
+                if (backfilled) {
+                    withContext(NonCancellable) {
+                        preferences.edit { it[SourcesKey] = json.encodeToString(merged) }
+                        mutableState.update { it.copy(sources = merged) }
+                    }
+                }
+                return@withLock
+            }
+            if (checked.zip(pending.rawSources).any { (new, old) -> new.width != old.width || new.height != old.height }) {
+                // Persist the one-time bounds backfill so later starts trust the index.
+                withContext(NonCancellable) {
+                    preferences.edit { it[SourcesKey] = json.encodeToString(checked) }
+                }
+            }
+            mutableState.value = FrameCatalogState(
+                sources = checked,
+                photos = mergeFramePhotos(checked, folderPhotos),
+                settings = current.settings,
+                error = when {
+                    pending.damaged || pending.readDamaged -> FrameError.MANIFEST
+                    checked.any { it.needsPermission } -> FrameError.PERMISSION
+                    checked.any { it.unavailable } -> FrameError.UNREADABLE
+                    else -> null
+                },
+                initialized = true,
+            )
+        }
+    }
+
+    private suspend fun validateSources(trustedSources: List<FrameSource>): List<FrameSource> {
+        if (trustedSources.isEmpty()) return emptyList()
+        val mediaCandidates = trustedSources.mapNotNull { source ->
+            if (source.type == FrameSelectionType.PICKED_PHOTO &&
+                !(source.width > 0 && source.height > 0 && isTransferImport(source.uri))
+            ) {
+                source.uri.toUri()
+            } else {
+                null
             }
         }
-        mutableState.value = FrameCatalogState(
-            sources = checked,
-            photos = mergeFramePhotos(checked, folderPhotos),
-            settings = settings,
-            error = when {
-                damaged || read.damaged -> FrameError.MANIFEST
-                checked.any { it.needsPermission } -> FrameError.PERMISSION
-                checked.any { it.unavailable } -> FrameError.UNREADABLE
-                else -> null
-            },
-            initialized = true,
-        )
+        val batched = if (mediaCandidates.isNotEmpty()) {
+            documents.batchValidateMediaStore(mediaCandidates)
+        } else {
+            emptyMap()
+        }
+        if (trustedSources.size == 1) {
+            return listOf(validateTrusted(trustedSources[0], batched))
+        }
+        val semaphore = Semaphore(ValidationConcurrency)
+        return coroutineScope {
+            trustedSources.map { base ->
+                async {
+                    val batchDoc = batched[base.uri]
+                    if (batchDoc != null && (batchDoc.width > 0 && batchDoc.height > 0 || base.width > 0 && base.height > 0)) {
+                        val (width, height) = if (batchDoc.width > 0 && batchDoc.height > 0) {
+                            batchDoc.width to batchDoc.height
+                        } else {
+                            base.width to base.height
+                        }
+                        base.copy(name = batchDoc.name, width = width, height = height)
+                    } else {
+                        semaphore.withPermit { validateTrusted(base, batched) }
+                    }
+                }
+            }.awaitAll()
+        }
     }
 
     private fun trustedBase(source: FrameSource): FrameSource = source.copy(
@@ -224,14 +352,20 @@ class PhotoCatalog internal constructor(
         scanned = source.type == FrameSelectionType.PICKED_PHOTO || source.uri in scannedFolders,
     )
 
-    private suspend fun validate(source: FrameSource): FrameSource {        currentCoroutineContext().ensureActive()
-        val uri = source.uri.toUri()
-        val base = trustedBase(source)
+    private suspend fun validate(source: FrameSource): FrameSource =
+        validateTrusted(trustedBase(source), emptyMap())
+
+    private suspend fun validateTrusted(
+        base: FrameSource,
+        batched: Map<String, FrameValidatedDocument>,
+    ): FrameSource {
+        currentCoroutineContext().ensureActive()
+        val uri = base.uri.toUri()
         return try {
-            if (source.type == FrameSelectionType.FOLDER) {
+            if (base.type == FrameSelectionType.FOLDER) {
                 if (!documents.hasPersistedRead(uri)) return base.copy(needsPermission = true)
                 base.copy(name = documents.folder(uri).name)
-            } else if (source.width > 0 && source.height > 0 && isTransferImport(source.uri)) {
+            } else if (base.width > 0 && base.height > 0 && isTransferImport(base.uri)) {
                 // Phone-sent copies live in our own directory: they are only
                 // appended or cleared as a whole, so a cheap existence check
                 // replaces the full document probe once bounds were recorded.
@@ -242,14 +376,24 @@ class PhotoCatalog internal constructor(
                 }
                 base.copy(unavailable = !exists)
             } else {
-                val photo = documents.picked(uri)
-                // One-time backfill for imports predating bounds recording.
-                val (width, height) = if (source.width > 0 && source.height > 0) {
-                    source.width to source.height
+                val batchDoc = batched[base.uri]
+                if (batchDoc != null) {
+                    val (width, height) = when {
+                        batchDoc.width > 0 && batchDoc.height > 0 -> batchDoc.width to batchDoc.height
+                        base.width > 0 && base.height > 0 -> base.width to base.height
+                        else -> readBounds(base.uri)
+                    }
+                    base.copy(name = batchDoc.name, width = width, height = height)
                 } else {
-                    readBounds(source.uri)
+                    val photo = documents.picked(uri)
+                    // One-time backfill for imports predating bounds recording.
+                    val (width, height) = if (base.width > 0 && base.height > 0) {
+                        base.width to base.height
+                    } else {
+                        readBounds(base.uri)
+                    }
+                    base.copy(name = photo.name, width = width, height = height)
                 }
-                base.copy(name = photo.name, width = width, height = height)
             }
         } catch (error: Exception) {
             rethrowCancellation(error)
@@ -304,6 +448,7 @@ class PhotoCatalog internal constructor(
 
     private suspend fun saveSources(sources: List<FrameSource>) {
         currentCoroutineContext().ensureActive()
+        mutationVersion++
         withContext(NonCancellable) {
             preferences.edit { it[SourcesKey] = json.encodeToString(sources) }
             mutableState.update { it.copy(sources = sources, photos = mergeFramePhotos(sources, folderPhotos)) }
@@ -311,6 +456,7 @@ class PhotoCatalog internal constructor(
     }
 
     private fun publishSource(source: FrameSource) {
+        mutationVersion++
         mutableState.update { current ->
             val updated = current.sources.map { if (it.uri == source.uri) source else it }
             current.copy(sources = updated, photos = mergeFramePhotos(updated, folderPhotos))
@@ -329,7 +475,7 @@ class PhotoCatalog internal constructor(
     private suspend fun operation(initializeFirst: Boolean = true, block: suspend () -> Unit): Unit = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
-                if (initializeFirst && !state.value.initialized) initializeLocked()
+                if (initializeFirst && !state.value.initialized) prepareInitializeLocked()
                 block()
             } catch (error: CancellationException) {
                 throw error
@@ -358,6 +504,7 @@ class PhotoCatalog internal constructor(
     private companion object {
         val SourcesKey = stringPreferencesKey("photo_frame_sources_v1")
         val SettingsKey = stringPreferencesKey("photo_frame_settings_v1")
+        const val ValidationConcurrency = 4
     }
 }
 

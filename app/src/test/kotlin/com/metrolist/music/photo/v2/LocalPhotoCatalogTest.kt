@@ -6,8 +6,12 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import com.metrolist.music.photo.*
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -70,6 +74,47 @@ class LocalPhotoCatalogTest {
         assertNull(catalog.state.value.error)
     }
 
+    @Test fun `initialize publishes trusted index immediately and does not block settings`() = runBlocking {
+        local().addPhotos(listOf(first))
+        val gate = CompletableDeferred<Unit>()
+        documents.pickedGate = gate
+        val reopened = local()
+        val job = launch { reopened.initialize() }
+        try {
+            withTimeout(10_000) {
+                reopened.state.first { it.initialized && it.photos.isNotEmpty() }
+            }
+            withTimeout(5_000) {
+                reopened.updateSettings(FrameSettings(intervalSeconds = 30, showClock = false))
+            }
+            assertEquals(30, reopened.state.value.settings.intervalSeconds)
+            assertFalse(reopened.state.value.settings.showClock)
+        } finally {
+            gate.complete(Unit)
+        }
+        job.join()
+        assertEquals(30, reopened.state.value.settings.intervalSeconds)
+        assertFalse(reopened.state.value.settings.showClock)
+    }
+
+    @Test fun `batch MediaStore validation skips picked and removeSources removes in one batch`() = runBlocking {
+        val mediaOne = Uri.parse("content://media/external_primary/images/media/101")
+        val mediaTwo = Uri.parse("content://media/external_primary/images/media/102")
+        documents.batchedResults[mediaOne.toString()] = FrameValidatedDocument(mediaOne.toString(), "one.jpg", 1280, 720)
+        documents.batchedResults[mediaTwo.toString()] = FrameValidatedDocument(mediaTwo.toString(), "two.jpg", 1280, 720)
+        documents.denied = true
+
+        val catalog = local()
+        catalog.addPhotos(listOf(mediaOne, mediaTwo))
+        assertEquals(2, catalog.state.value.photos.size)
+
+        val reopened = local().also { it.initialize() }
+        assertEquals(listOf("one.jpg", "two.jpg"), reopened.state.value.sources.map { it.name })
+        reopened.removeSources(setOf(mediaOne.toString(), mediaTwo.toString()))
+        assertTrue(reopened.state.value.sources.isEmpty())
+        assertTrue(reopened.state.value.photos.isEmpty())
+    }
+
     private class MemoryPreferences : DataStore<Preferences> {
         override val data = MutableStateFlow(emptyPreferences())
         override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
@@ -78,13 +123,18 @@ class LocalPhotoCatalogTest {
 
     private class Documents : FrameDocumentAccess {
         var denied = false
+        var pickedGate: CompletableDeferred<Unit>? = null
+        val batchedResults = hashMapOf<String, FrameValidatedDocument>()
         override fun hasPersistedRead(uri: Uri) = !denied
         override fun persistRead(uri: Uri) = true
         override suspend fun picked(uri: Uri): FrameDocument {
+            pickedGate?.await()
             if (denied) throw SecurityException()
             return FrameDocument(uri.toString(), "Photo", "image/jpeg")
         }
         override suspend fun folder(uri: Uri): FrameDocument = error("No folder scan expected")
         override suspend fun children(treeUri: Uri, directoryUri: String): List<FrameDocument> = error("No folder scan expected")
+        override suspend fun batchValidateMediaStore(uris: List<Uri>): Map<String, FrameValidatedDocument> =
+            uris.mapNotNull { uri -> batchedResults[uri.toString()]?.let { uri.toString() to it } }.toMap()
     }
 }

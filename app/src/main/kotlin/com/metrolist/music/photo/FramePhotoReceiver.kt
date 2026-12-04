@@ -15,6 +15,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.nio.file.Path
 import java.util.concurrent.Executors
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -263,11 +264,15 @@ internal class FramePhotoReceiver(
         const val MAX_EDGE = 4096
         const val MAX_JSON_BYTES = 4096
         private val SONG_REQUEST_POST_PATHS = setOf("/play-next", "/add-end", "/remove", "/move")
-        // filesDir never moves within a process, so canonicalize the imports
-        // root once instead of on every isImportedUri() call. Each call still
-        // canonicalizes its own file, which is required for correctness.
+        // filesDir never moves within a process, so cache both the canonical and
+        // absolute normalized imports root once. Classification then normalizes
+        // URI paths purely in memory (avoiding per-photo realpath() syscalls on
+        // the main thread during Compose filtering), while destructive deletes
+        // still verify canonical containment on IO.
         @Volatile private var cachedRootPath: String? = null
         @Volatile private var cachedRoot: File? = null
+        @Volatile private var cachedNormalizedRootsKey: String? = null
+        @Volatile private var cachedNormalizedRoots: List<Path> = emptyList()
         fun importsDirectory(context: Context) = framePhotoImportsDirectory(context)
         fun canonicalImportsRoot(context: Context): File {
             val key = importsDirectory(context).absolutePath
@@ -281,11 +286,30 @@ internal class FramePhotoReceiver(
                 return canonical
             }
         }
+        private fun normalizedImportsRoots(context: Context): List<Path> {
+            val dir = importsDirectory(context)
+            val key = dir.absolutePath
+            if (cachedNormalizedRootsKey == key && cachedNormalizedRoots.isNotEmpty()) {
+                return cachedNormalizedRoots
+            }
+            return synchronized(this) {
+                if (cachedNormalizedRootsKey == key && cachedNormalizedRoots.isNotEmpty()) {
+                    return@synchronized cachedNormalizedRoots
+                }
+                val absolute = dir.absoluteFile.toPath().normalize()
+                val canonical = canonicalImportsRoot(context).toPath().normalize()
+                val roots = if (canonical == absolute) listOf(canonical) else listOf(canonical, absolute)
+                cachedNormalizedRoots = roots
+                cachedNormalizedRootsKey = key
+                roots
+            }
+        }
         fun isImportedUri(context: Context, uri: String): Boolean {
             val parsed = Uri.parse(uri)
             if (parsed.scheme != "file") return false
-            val file = parsed.path?.let(::File)?.let { runCatching { it.canonicalFile }.getOrNull() } ?: return false
-            return isFileWithinCanonicalRoot(file, canonicalImportsRoot(context))
+            val path = parsed.path ?: return false
+            val normalized = runCatching { File(path).toPath().normalize() }.getOrNull() ?: return false
+            return normalizedImportsRoots(context).any { root -> normalized.startsWith(root) }
         }
 
         private fun privateAddress(context: Context): Inet4Address? {

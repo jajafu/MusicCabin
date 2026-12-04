@@ -28,7 +28,7 @@ What this fork adds on top of Metrolist. Full version history lives in [`changel
 
 - **TV remote experience** (Google TV/Android TV):
   - A dedicated TV interface.
-  - Like and add-to-playlist from song rows with the remote.
+  - Like (heart button or long-press) and add-to-playlist from song rows (including the Queue) with the remote, plus a heart button on the now-playing bar.
   - Sidebar Library (liked songs plus saved playlists).
   - Playlist detail with Play all, Save, and local playlist editing.
   - Screen off keeps playing; Stop and exit ends playback and the service while Back keeps background playback.

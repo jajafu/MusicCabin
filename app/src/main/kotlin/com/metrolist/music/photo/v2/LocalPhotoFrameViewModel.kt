@@ -10,6 +10,7 @@ import com.metrolist.music.photo.FramePlaybackSession
 import com.metrolist.music.photo.FrameSettings
 import com.metrolist.music.photo.FramePhotoReceiver
 import com.metrolist.music.photo.FrameSongRequestController
+import com.metrolist.music.photo.isFileWithinRoot
 import com.metrolist.music.playback.PlayerConnection
 import com.metrolist.music.playback.audio.VocalReductionController
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -40,6 +41,7 @@ class LocalPhotoFrameViewModel @Inject constructor(
     val busy = _busy.asStateFlow()
     private val _generation = MutableStateFlow(0)
     val generation = _generation.asStateFlow()
+    private var initJob: Job? = null
     private var operation: Job? = null
     private var settingsOperation: Job? = null
     private var operationId = 0L
@@ -86,7 +88,16 @@ class LocalPhotoFrameViewModel @Inject constructor(
     }
 
     fun initialize() {
-        if (!state.value.initialized) runOperation { catalog.initialize() }
+        if (state.value.initialized || initJob?.isActive == true || operation?.isActive == true) return
+        initJob = viewModelScope.launch {
+            try {
+                catalog.initialize()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _error.value = FrameError.STORAGE
+            }
+        }
     }
 
     fun addPhotos(uris: List<Uri>) = runOperation { catalog.addPhotos(uris); _generation.value++ }
@@ -111,8 +122,8 @@ class LocalPhotoFrameViewModel @Inject constructor(
         closeReceiver()
         try {
             val received = state.value.sources.map { it.uri }
-                .filter { FramePhotoReceiver.isImportedUri(context, it) }
-            received.forEach { catalog.removeSource(it) }
+                .filter { FramePhotoReceiver.isImportedUri(context, it) }.toSet()
+            catalog.removeSources(received)
             if (state.value.sources.any { it.uri in received }) throw IOException("Cannot clear received photos")
             deleteReceivedFiles()
             _generation.value++
@@ -173,7 +184,8 @@ class LocalPhotoFrameViewModel @Inject constructor(
 
     private fun deleteReceivedCopy(uri: String) {
         if (!FramePhotoReceiver.isImportedUri(context, uri)) return
-        uri.toUri().path?.let { File(it).delete() }
+        val file = uri.toUri().path?.let(::File) ?: return
+        if (isFileWithinRoot(file, FramePhotoReceiver.importsDirectory(context))) file.delete()
     }
 
     private fun deleteReceivedFiles() {
@@ -193,7 +205,10 @@ class LocalPhotoFrameViewModel @Inject constructor(
             }
         }
     }
-    fun cancelOperation() { operation?.cancel() }
+    fun cancelOperation() {
+        initJob?.cancel()
+        operation?.cancel()
+    }
     fun dismissError() {
         _error.value = null
         catalog.clearError()

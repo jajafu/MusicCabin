@@ -95,54 +95,69 @@ class DriveImageCache(
     suspend fun cachedPhotos(account: DriveAccount, maximumCount: Int? = null): List<DriveFile> = withContext(Dispatchers.IO) {
         require(maximumCount == null || maximumCount > 0)
         val cache = diskCache() ?: return@withContext emptyList()
-        indexAccess.withLock {
-            val entries = readIndex()
-            val unavailable = mutableSetOf<IndexedPhoto>()
-            val available = mutableListOf<DriveFile>()
-            for (entry in entries.filter { it.permissionId == account.permissionId }.shuffled()) {
-                currentCoroutineContext().ensureActive()
-                if (maximumCount != null && available.size >= maximumCount) break
-                val snapshot = cache.openSnapshot(key(account, entry.photo))
-                if (snapshot == null) {
-                    unavailable += entry
-                    continue
-                }
-                val valid = snapshot.use { validate(it.data.toFile()) }
-                if (valid) {
-                    available += entry.photo
-                } else {
-                    cache.remove(key(account, entry.photo))
-                    unavailable += entry
-                }
-            }
-            currentCoroutineContext().ensureActive()
-            if (unavailable.isNotEmpty()) writeIndex(entries.filterNot { it in unavailable })
-            available.distinctBy { it.id }
+        val candidates = indexAccess.withLock {
+            readIndex().filter { it.permissionId == account.permissionId }.shuffled()
         }
+        val unavailable = mutableSetOf<IndexedPhoto>()
+        val available = mutableListOf<DriveFile>()
+        for (entry in candidates) {
+            currentCoroutineContext().ensureActive()
+            if (maximumCount != null && available.size >= maximumCount) break
+            val snapshot = cache.openSnapshot(key(account, entry.photo))
+            if (snapshot == null) {
+                unavailable += entry
+                continue
+            }
+            val valid = snapshot.use { validate(it.data.toFile()) }
+            if (valid) {
+                available += entry.photo
+            } else {
+                cache.remove(key(account, entry.photo))
+                unavailable += entry
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        if (unavailable.isNotEmpty()) {
+            indexAccess.withLock {
+                val latest = readIndex()
+                val pruned = latest.filterNot { it in unavailable }
+                if (pruned.size != latest.size) writeIndex(pruned)
+            }
+        }
+        available.distinctBy { it.id }
     }
 
     /** Adds cache entries discovered from refreshed Drive metadata without downloading them. */
     suspend fun indexAvailable(account: DriveAccount, photos: List<DriveFile>) = withContext(Dispatchers.IO) {
         val cache = diskCache() ?: return@withContext
-        indexAccess.withLock {
-            val entries = readIndex().toMutableList()
-            var changed = false
-            photos.filter { it.canPreview }.distinctBy { it.id }.forEach { photo ->
-                currentCoroutineContext().ensureActive()
-                val snapshot = cache.openSnapshot(key(account, photo)) ?: return@forEach
-                val valid = snapshot.use { validate(it.data.toFile()) }
-                if (!valid) {
-                    cache.remove(key(account, photo))
-                    return@forEach
-                }
-                val indexed = IndexedPhoto(account.permissionId, photo)
-                if (entries.any { it == indexed }) return@forEach
-                entries.removeAll { it.permissionId == account.permissionId && it.photo.id == photo.id }
-                entries += indexed
-                changed = true
-            }
+        val existing = indexAccess.withLock { readIndex().toHashSet() }
+        val discovered = mutableListOf<IndexedPhoto>()
+        for (photo in photos.filter { it.canPreview }.distinctBy { it.id }) {
             currentCoroutineContext().ensureActive()
-            if (changed) writeIndex(entries)
+            val indexed = IndexedPhoto(account.permissionId, photo)
+            // Skip already-indexed metadata instead of re-opening and decoding cached files.
+            if (indexed in existing) continue
+            val snapshot = cache.openSnapshot(key(account, photo)) ?: continue
+            val valid = snapshot.use { validate(it.data.toFile()) }
+            if (!valid) {
+                cache.remove(key(account, photo))
+                continue
+            }
+            discovered += indexed
+        }
+        currentCoroutineContext().ensureActive()
+        if (discovered.isNotEmpty()) {
+            indexAccess.withLock {
+                val entries = readIndex().toMutableList()
+                var changed = false
+                for (indexed in discovered) {
+                    if (entries.any { it == indexed }) continue
+                    entries.removeAll { it.permissionId == indexed.permissionId && it.photo.id == indexed.photo.id }
+                    entries += indexed
+                    changed = true
+                }
+                if (changed) writeIndex(entries)
+            }
         }
     }
 

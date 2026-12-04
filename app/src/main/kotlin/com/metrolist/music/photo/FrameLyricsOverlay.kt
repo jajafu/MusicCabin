@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -232,17 +233,26 @@ fun BoxScope.FrameLyricsOverlay(
         withContext(Dispatchers.IO) { autoFetchFrameLyrics(current, showEarly = false) }
     }
 
-    val lines = remember(lyricsEntity, s2tEnabled) {
+    val parsedLines = remember(lyricsEntity) {
         val text = lyricsEntity?.lyrics?.trim().orEmpty()
         if (text.isEmpty() || text == LyricsEntity.LYRICS_NOT_FOUND || !lyricsTextLooksSynced(text)) {
             emptyList()
         } else {
-            val parsed = LyricsUtils.parseLyrics(text)
-            if (s2tEnabled) convertFrameLyricsToTraditional(parsed) else parsed
+            LyricsUtils.parseLyrics(text)
+        }
+    }
+    // OpenCC dictionary initialization can stall low-power TV CPUs for seconds;
+    // display parsed lyrics right away and convert off the main thread.
+    val lines by produceState(initialValue = parsedLines, parsedLines, s2tEnabled) {
+        value = parsedLines
+        if (s2tEnabled && parsedLines.isNotEmpty()) {
+            value = withContext(Dispatchers.Default) {
+                convertFrameLyricsToTraditional(parsedLines)
+            }
         }
     }
 
-    var lineIndex by remember(lines) { mutableIntStateOf(-1) }
+    var lineIndex by remember(parsedLines) { mutableIntStateOf(-1) }
     var positionMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(lines, ready, song?.song?.lyricsOffset) {
         if (lines.isEmpty() || !ready) {

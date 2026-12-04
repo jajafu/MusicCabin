@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -27,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.R
+import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.PlayerConnection
@@ -51,8 +53,10 @@ fun TvLibraryPage(
     onOpenLocalPlaylist: (String) -> Unit,
     onAddToPlaylist: (SongItem) -> Unit,
 ) {
-    val likedSongs by database.likedSongsByCreateDateAsc().collectAsStateWithLifecycle(initialValue = null)
-    val savedPlaylists by database.playlistsByCreateDateAsc().collectAsStateWithLifecycle(initialValue = null)
+    val likedSongsFlow = remember(database) { database.likedSongs(SongSortType.CREATE_DATE, descending = true) }
+    val savedPlaylistsFlow = remember(database) { database.playlistsByCreateDateAsc() }
+    val likedSongs by likedSongsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val savedPlaylists by savedPlaylistsFlow.collectAsStateWithLifecycle(initialValue = null)
     var activeTab by rememberSaveable { mutableStateOf(TvLibraryTab.LIKED) }
     val likedTitle = tvLocalizedString(R.string.tv_liked_songs, R.string.tv_liked_songs_zh_tw)
     val playlistsTitle = tvLocalizedString(R.string.tv_saved_playlists, R.string.tv_saved_playlists_zh_tw)

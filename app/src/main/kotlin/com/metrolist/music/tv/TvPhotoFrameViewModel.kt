@@ -3,6 +3,7 @@ package com.metrolist.music.tv
 import android.content.Context
 import android.net.Uri
 import androidx.core.net.toUri
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -14,6 +15,7 @@ import com.metrolist.music.photo.FrameSettings
 import com.metrolist.music.photo.PhotoCatalog
 import com.metrolist.music.photo.FramePhotoReceiver
 import com.metrolist.music.photo.FrameSongRequestController
+import com.metrolist.music.photo.isFileWithinRoot
 import com.metrolist.music.photo.v2.LocalPhotoCatalog
 import com.metrolist.music.playback.PlayerConnection
 import com.metrolist.music.utils.dataStore
@@ -86,6 +88,7 @@ class TvPhotoFrameViewModel @Inject constructor(
     val generation = mutableGeneration.asStateFlow()
     private val mutableTransfer = MutableStateFlow(TransferState())
     val transfer = mutableTransfer.asStateFlow()
+    private var initJob: Job? = null
     private var operation: Job? = null
     private var settingsOperation: Job? = null
     private var receiverJob: Job? = null
@@ -123,35 +126,44 @@ class TvPhotoFrameViewModel @Inject constructor(
     }
 
     fun initialize() {
-        if (operation?.isActive == true) return
-        runOperation {
-            val saved = context.dataStore.data.first()
-            if (!sourceLoaded) {
-                // Apply a saved source before validation so first paint isn't
-                // gated on it: the trusted index published mid-initialize can
-                // already feed playback while checks continue in background.
-                Source.entries.firstOrNull { it.name == saved[SourceKey] }?.let {
-                    mutableSource.value = it
-                    sourceLoaded = true
-                }
-            }
-            catalog.initialize()
-            migratePreviousTvPhotos()
-            if (!sourceLoaded) {
-                mutableSource.value = when {
-                    saved[PreviousSourceKey] == "DRIVE" -> Source.TRANSFER
-                    else -> {
-                        var hasImported = false
-                        var hasLocal = false
-                        for (source in state.value.sources) {
-                            if (FramePhotoReceiver.isImportedUri(context, source.uri)) hasImported = true
-                            else hasLocal = true
-                            if (hasImported && hasLocal) break
-                        }
-                        if (!hasLocal && hasImported) Source.TRANSFER else Source.LOCAL
+        if (initJob?.isActive == true || operation?.isActive == true) return
+        // Do not flip busy during startup validation: PhotoCatalog publishes the
+        // stored index immediately and releases its lock before validating, so
+        // remote navigation and settings stay interactive while checks finish.
+        initJob = viewModelScope.launch {
+            try {
+                val saved = context.dataStore.data.first()
+                if (!sourceLoaded) {
+                    // Apply a saved source before validation so first paint isn't
+                    // gated on it: the trusted index published mid-initialize can
+                    // already feed playback while checks continue in background.
+                    Source.entries.firstOrNull { it.name == saved[SourceKey] }?.let {
+                        mutableSource.value = it
+                        sourceLoaded = true
                     }
                 }
-                sourceLoaded = true
+                catalog.initialize()
+                migratePreviousTvPhotos(saved)
+                if (!sourceLoaded) {
+                    mutableSource.value = when {
+                        saved[PreviousSourceKey] == "DRIVE" -> Source.TRANSFER
+                        else -> {
+                            var hasImported = false
+                            var hasLocal = false
+                            for (source in state.value.sources) {
+                                if (FramePhotoReceiver.isImportedUri(context, source.uri)) hasImported = true
+                                else hasLocal = true
+                                if (hasImported && hasLocal) break
+                            }
+                            if (!hasLocal && hasImported) Source.TRANSFER else Source.LOCAL
+                        }
+                    }
+                    sourceLoaded = true
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                mutableError.value = FrameError.STORAGE
             }
         }
     }
@@ -164,8 +176,8 @@ class TvPhotoFrameViewModel @Inject constructor(
         }
     }
 
-    private suspend fun migratePreviousTvPhotos() {
-        if (context.dataStore.data.first()[MigratedKey] == true) return
+    private suspend fun migratePreviousTvPhotos(saved: Preferences) {
+        if (saved[MigratedKey] == true) return
         previousTvCatalog.initialize()
         val legacy = previousTvCatalog.state.value
         if (!legacy.initialized) return
@@ -227,7 +239,8 @@ class TvPhotoFrameViewModel @Inject constructor(
 
     private fun deleteImportedCopy(uri: String) {
         if (!FramePhotoReceiver.isImportedUri(context, uri)) return
-        uri.toUri().path?.let { java.io.File(it).delete() }
+        val file = uri.toUri().path?.let { java.io.File(it) } ?: return
+        if (isFileWithinRoot(file, FramePhotoReceiver.importsDirectory(context))) file.delete()
     }
 
     fun updateSettings(settings: FrameSettings) {
@@ -289,7 +302,10 @@ class TvPhotoFrameViewModel @Inject constructor(
         mutableTransfer.value = TransferState()
     }
 
-    fun cancelOperation() { operation?.cancel() }
+    fun cancelOperation() {
+        initJob?.cancel()
+        operation?.cancel()
+    }
     fun dismissError() { mutableError.value = null; catalog.clearError() }
 
     /**

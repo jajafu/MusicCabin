@@ -6,8 +6,15 @@
 package com.metrolist.music.tv
 
 import android.content.Context
+import android.net.Uri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata as ExoMediaMetadata
 import androidx.test.core.app.ApplicationProvider
 import com.metrolist.music.R
+import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.MediaMetadata
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,5 +85,63 @@ class TvLocalizedStringTest {
                 R.string.tv_update_no_apk_zh_tw,
             ).isNotBlank(),
         )
+    }
+
+    @Test
+    fun `tv liked feedback strings format song title`() {
+        assertTrue(
+            tvLocalizedString(
+                context,
+                R.string.tv_liked_song_added,
+                R.string.tv_liked_song_added_zh_tw,
+                "Next Dawn",
+            ).contains("Next Dawn"),
+        )
+        assertTrue(
+            tvLocalizedString(
+                context,
+                R.string.tv_liked_song_removed,
+                R.string.tv_liked_song_removed_zh_tw,
+                "Next Dawn",
+            ).contains("Next Dawn"),
+        )
+    }
+
+    @Test
+    fun `queue media item converts to tv song item from metadata tag or fallback`() {
+        val taggedItem =
+            MediaMetadata(
+                id = "vid123",
+                title = "Next Dawn",
+                artists = listOf(MediaMetadata.Artist(id = "art1", name = "Claire Kuo")),
+                duration = 240,
+                thumbnailUrl = "https://example.com/art.jpg",
+            ).toMediaItem()
+
+        val fromTag = taggedItem.toTvSongItem()
+        assertEquals("vid123", fromTag?.id)
+        assertEquals("Next Dawn", fromTag?.title)
+        assertEquals(listOf("Claire Kuo"), fromTag?.artists?.map { it.name })
+
+        val untaggedItem =
+            MediaItem.Builder()
+                .setMediaId("vid456")
+                .setMediaMetadata(
+                    ExoMediaMetadata.Builder()
+                        .setTitle("Green Light")
+                        .setArtist("Sun Yanzi")
+                        .setArtworkUri(Uri.parse("https://example.com/green.jpg"))
+                        .build(),
+                )
+                .build()
+
+        val fromFallback = untaggedItem.toTvSongItem()
+        assertEquals("vid456", fromFallback?.id)
+        assertEquals("Green Light", fromFallback?.title)
+        assertEquals(listOf("Sun Yanzi"), fromFallback?.artists?.map { it.name })
+        assertEquals("https://example.com/green.jpg", fromFallback?.thumbnail)
+
+        val blankIdItem = MediaItem.Builder().setMediaId("").build()
+        assertNull(blankIdItem.toTvSongItem())
     }
 }

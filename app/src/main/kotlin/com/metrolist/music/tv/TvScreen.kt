@@ -6,9 +6,12 @@
 package com.metrolist.music.tv
 
 import android.content.Context
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,14 +38,17 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -59,6 +65,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.ContentScale
@@ -69,6 +78,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -200,7 +210,13 @@ fun TvScreen(
     LaunchedEffect(page, currentQueueIndex) {
         if (page == TvPage.QUEUE && currentQueueIndex in queueWindows.indices) {
             // +2 accounts for the Queue heading and Shuffle/Repeat action row.
-            queueListState.scrollToItem((currentQueueIndex + 2).coerceAtLeast(0))
+            // Skip re-scrolling when the active track is already visible so D-pad
+            // focus stays anchored while browsing or acting on visible queue rows.
+            val targetIndex = (currentQueueIndex + 2).coerceAtLeast(0)
+            val alreadyVisible = queueListState.layoutInfo.visibleItemsInfo.any { it.index == targetIndex }
+            if (!alreadyVisible) {
+                queueListState.scrollToItem(targetIndex)
+            }
         }
     }
 
@@ -266,10 +282,10 @@ fun TvScreen(
         }
         when (page) {
             TvPage.HOME -> focusRailItem(0, homeFocus)
-            TvPage.SEARCH -> focusRailItem(1, searchFocus)
-            TvPage.QUEUE -> focusRailItem(2, queueFocus)
-            TvPage.LIBRARY -> focusRailItem(3, libraryFocus)
-            TvPage.ACCOUNT -> focusRailItem(4, accountFocus)
+            TvPage.SEARCH -> focusRailItem(2, searchFocus)
+            TvPage.QUEUE -> focusRailItem(3, queueFocus)
+            TvPage.LIBRARY -> focusRailItem(4, libraryFocus)
+            TvPage.ACCOUNT -> focusRailItem(5, accountFocus)
             TvPage.PLAYLIST -> Unit
             TvPage.UPDATE -> Unit
             TvPage.FRAME -> Unit
@@ -391,30 +407,41 @@ fun TvScreen(
                 .padding(
                     start = TV_OVERSCAN_HORIZONTAL,
                     end = TV_OVERSCAN_HORIZONTAL,
-                    top = TV_OVERSCAN_VERTICAL,
-                    bottom = 16.dp,
+                    top = 14.dp,
+                    bottom = 10.dp,
                 ),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Surface(
                 modifier = Modifier
                     .width(228.dp)
                     .fillMaxHeight()
                     .onFocusChanged { railHasFocus = it.hasFocus },
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
                         text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 22.sp),
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 24.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 10.dp, top = 2.dp, bottom = 2.dp),
+                    )
+                    TvNavigationItem(
+                        tvLocalizedString(R.string.tv_stop_and_exit, R.string.tv_stop_and_exit_zh_tw),
+                        R.drawable.close,
+                        false,
+                    ) { confirmExit = true }
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(horizontal = 6.dp),
                     )
                     if (railCanScrollUp) {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -422,14 +449,14 @@ fun TvScreen(
                                 painter = painterResource(R.drawable.expand_less),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
                     LazyColumn(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         state = railListState,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         item {
                             TvNavigationItem(
@@ -439,6 +466,15 @@ fun TvScreen(
                                 Modifier.focusRequester(homeFocus),
                             ) {
                                 page = TvPage.HOME
+                            }
+                        }
+                        item {
+                            TvNavigationItem(
+                                tvLocalizedString(R.string.tv_photo_frame_title, R.string.tv_photo_frame_title_zh_tw),
+                                R.drawable.insert_photo,
+                                false,
+                            ) {
+                                page = TvPage.FRAME
                             }
                         }
                         item {
@@ -473,12 +509,6 @@ fun TvScreen(
                                 }
                             }
                         }
-                        item {
-                            TvNavigationItem(tvLocalizedString(R.string.tv_photo_frame_title, R.string.tv_photo_frame_title_zh_tw),
-                                R.drawable.insert_photo, false) {
-                                page = TvPage.FRAME
-                            }
-                        }
                     }
                     if (railCanScrollDown) {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -486,15 +516,10 @@ fun TvScreen(
                                 painter = painterResource(R.drawable.expand_more),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
-                    TvNavigationItem(
-                        tvLocalizedString(R.string.tv_stop_and_exit, R.string.tv_stop_and_exit_zh_tw),
-                        R.drawable.close,
-                        false,
-                    ) { confirmExit = true }
                 }
             }
 
@@ -646,7 +671,7 @@ fun TvScreen(
                     }
                 }
                 TvPage.SEARCH -> {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         TvHeading(stringResource(R.string.search))
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -772,36 +797,43 @@ fun TvScreen(
                         if (queueWindows.isEmpty()) item { TvMessage(stringResource(R.string.tv_empty_queue)) }
                         itemsIndexed(queueWindows, key = { index, window -> "${index}_${window.mediaItem.mediaId}" }) { index, window ->
                             val item = window.mediaItem
-                            TvSongRow(
-                                title = item.mediaMetadata.title?.toString().orEmpty(),
-                                artists = item.mediaMetadata.artist?.toString().orEmpty(),
-                                thumbnailUrl = item.mediaMetadata.artworkUri?.toString()?.resize(160, 160),
+                            TvQueueSongRow(
+                                item = item,
+                                database = database,
+                                syncUtils = syncUtils,
+                                scope = tvScope,
                                 enabled = ready,
                                 selected = index == currentQueueIndex,
-                                onClick = {
-                                    val player = playerConnection?.player ?: return@TvSongRow
+                                addLabel = addToPlaylistLabel,
+                                removeLabel = removeLabel,
+                                onPlay = {
+                                    val player = playerConnection?.player ?: return@TvQueueSongRow
                                     val timeline = player.currentTimeline
                                     val actualIndex = (0 until timeline.windowCount).firstOrNull {
                                         timeline.getWindow(it, Timeline.Window()).uid == window.uid
-                                    } ?: return@TvSongRow
+                                    } ?: return@TvQueueSongRow
                                     player.seekTo(actualIndex, 0L)
                                     playerConnection.play()
                                 },
-                            ) {
-                                if (index != currentQueueIndex) {
-                                    TvRowIconButton(
-                                        icon = R.drawable.remove,
-                                        description = removeLabel,
-                                    ) {
-                                        val player = playerConnection?.player ?: return@TvRowIconButton
-                                        val timeline = player.currentTimeline
-                                        val actualIndex = (0 until timeline.windowCount).firstOrNull {
-                                            timeline.getWindow(it, Timeline.Window()).uid == window.uid
-                                        } ?: return@TvRowIconButton
-                                        player.removeMediaItem(actualIndex)
-                                    }
-                                }
-                            }
+                                onAddToPlaylist = { addToPlaylistSong = it },
+                                onRemove =
+                                    if (index != currentQueueIndex) {
+                                        {
+                                            val player = playerConnection?.player
+                                            if (player != null) {
+                                                val timeline = player.currentTimeline
+                                                val actualIndex = (0 until timeline.windowCount).firstOrNull {
+                                                    timeline.getWindow(it, Timeline.Window()).uid == window.uid
+                                                }
+                                                if (actualIndex != null) {
+                                                    player.removeMediaItem(actualIndex)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                            )
                         }
                     }
                 }
@@ -912,6 +944,26 @@ fun TvScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val currentDbSongFlow = remember(database, metadata?.id) { database.song(metadata?.id) }
+                    val currentDbSong by currentDbSongFlow.collectAsStateWithLifecycle(initialValue = null)
+                    val currentLiked = currentDbSong?.song?.liked == true
+                    val currentLikeLabel = tvLocalizedString(
+                        if (currentLiked) R.string.tv_unlike_song else R.string.tv_like_song,
+                        if (currentLiked) R.string.tv_unlike_song_zh_tw else R.string.tv_like_song_zh_tw,
+                    )
+                    if (metadata != null) {
+                        val activeSong = metadata!!
+                        TvRowIconButton(
+                            icon = if (currentLiked) R.drawable.favorite else R.drawable.favorite_border,
+                            description = currentLikeLabel,
+                            active = currentLiked,
+                        ) {
+                            val songItem = activeSong.toYTItem()
+                            tvToggleSongLike(tvScope, database, syncUtils, songItem) { isLiked ->
+                                tvShowLikeToast(context, activeSong.title, isLiked)
+                            }
+                        }
+                    }
                     TvButton(stringResource(R.string.previous), false, enabled = ready) {
                         playerConnection?.seekToPrevious()
                     }
@@ -975,20 +1027,28 @@ fun TvScreen(
 @Composable
 internal fun TvHeading(text: String, label: String? = null) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(width = 4.dp, height = 48.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp)))
+        Box(
+            Modifier
+                .size(width = 4.dp, height = if (label.isNullOrBlank()) 22.dp else 36.dp)
+                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp)),
+        )
         Column {
             Text(
                 text = text,
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 24.sp),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             if (!label.isNullOrBlank()) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -1005,36 +1065,38 @@ private fun TvNavigationItem(
     var focused by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val highlighted = focused || selected
-    Surface(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth().heightIn(min = 58.dp).onFocusChanged { focused = it.isFocused },
-        shape = RoundedCornerShape(12.dp),
-        color = when {
-            focused -> colors.primary
-            selected -> colors.primaryContainer
-            else -> colors.surface
-        },
-        border = if (focused) BorderStroke(2.dp, colors.onSurface) else null,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier.fillMaxWidth().heightIn(min = 38.dp).onFocusChanged { focused = it.isFocused },
+            shape = RoundedCornerShape(10.dp),
+            color = when {
+                focused -> colors.primary
+                selected -> colors.primaryContainer
+                else -> colors.surface
+            },
+            border = if (focused) BorderStroke(2.dp, colors.onSurface) else null,
         ) {
-            val contentColor = when {
-                focused -> colors.onPrimary
-                selected -> colors.onPrimaryContainer
-                else -> colors.onSurfaceVariant
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val contentColor = when {
+                    focused -> colors.onPrimary
+                    selected -> colors.onPrimaryContainer
+                    else -> colors.onSurfaceVariant
+                }
+                Icon(painterResource(icon), contentDescription = null, tint = contentColor, modifier = Modifier.size(20.dp))
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, lineHeight = 20.sp),
+                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Icon(painterResource(icon), contentDescription = null, tint = contentColor, modifier = Modifier.size(24.dp))
-            Text(
-                text = text,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
-                color = contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -1157,6 +1219,7 @@ private fun TvCarouselCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TvSongRow(
     title: String,
@@ -1165,20 +1228,40 @@ internal fun TvSongRow(
     enabled: Boolean,
     selected: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     trailingActions: @Composable RowScope.() -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
     val active = selected || focused
+    val shape = RoundedCornerShape(12.dp)
     Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
-        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
         color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
         border = if (focused) BorderStroke(3.dp, MaterialTheme.colorScheme.primary) else null,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .onFocusChanged { focused = it.isFocused }
+                .onKeyEvent { event ->
+                    val native = event.nativeKeyEvent
+                    val isSelectKey =
+                        native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+                            native.keyCode == AndroidKeyEvent.KEYCODE_ENTER ||
+                            native.keyCode == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
+                    // Swallow key-repeat downs while the row itself is focused so holding OK
+                    // for long-press does not fall through to FocusDirection.Enter and jump
+                    // focus onto the first trailing action button.
+                    focused && isSelectKey && event.type == KeyEventType.KeyDown && native.repeatCount > 0
+                }
+                .combinedClickable(
+                    enabled = enabled,
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

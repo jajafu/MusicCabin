@@ -75,6 +75,9 @@ internal fun TvPhotoFrameSettingsPanel(
     val localSources = remember(state.sources) {
         state.sources.filterNot { FramePhotoReceiver.isImportedUri(context, it.uri) }
     }
+    val localPhotoCount = remember(state.photos) {
+        state.photos.count { !FramePhotoReceiver.isImportedUri(context, it.uri) }
+    }
     val importedCount = remember(state.sources) {
         state.sources.count { FramePhotoReceiver.isImportedUri(context, it.uri) }
     }
@@ -158,9 +161,7 @@ internal fun TvPhotoFrameSettingsPanel(
                         when (page) {
                             TvFrameSettingsPage.LOCAL -> {
                                 item {
-                                    Text(stringResource(R.string.photo_frame_sources, state.photos.count {
-                                        !FramePhotoReceiver.isImportedUri(context, it.uri)
-                                    }), style = MaterialTheme.typography.titleLarge)
+                                    Text(stringResource(R.string.photo_frame_sources, localPhotoCount), style = MaterialTheme.typography.titleLarge)
                                 }
                                 item {
                                     Button(onClick = onBrowsePhotos, enabled = state.initialized && !busy,

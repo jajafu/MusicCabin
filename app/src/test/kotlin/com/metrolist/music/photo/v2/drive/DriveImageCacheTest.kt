@@ -233,6 +233,51 @@ class DriveImageCacheTest {
         }
     }
 
+    @Test fun `foreground cached read does not wait on full cache scan and indexAvailable skips already indexed`() = runBlocking {
+        val disk = newDisk()
+        val index = files.newFile()
+        index.delete()
+        val release = CountDownLatch(1)
+        try {
+            val api = Api()
+            val cached = (1..5).map { photo.copy(id = "scan-$it", name = "$it.jpg") }
+            val setup = DriveImageCache({ disk }, files.newFolder(), index) { true }
+            cached.forEach { setup.prefetch(account, it, api) }
+
+            val started = CompletableDeferred<Unit>()
+            var first = true
+            val scanning = DriveImageCache({ disk }, files.newFolder(), index) {
+                if (first) {
+                    first = false
+                    started.complete(Unit)
+                    release.await(3, TimeUnit.SECONDS)
+                }
+                true
+            }
+
+            val scan = async { scanning.cachedPhotos(account) }
+            started.await()
+            withTimeout(1_500) {
+                scanning.read(account, cached.first(), api, allowDownload = false) { _, isCached ->
+                    assertTrue(isCached)
+                }
+            }
+            release.countDown()
+            assertEquals(cached.size, scan.await().size)
+
+            var revalidated = 0
+            val reindexer = DriveImageCache({ disk }, files.newFolder(), index) {
+                revalidated++
+                true
+            }
+            reindexer.indexAvailable(account, cached)
+            assertEquals(0, revalidated)
+        } finally {
+            release.countDown()
+            disk.shutdown()
+        }
+    }
+
     private fun newDisk() = DiskCache.Builder().directory(files.newFolder()).maxSizeBytes(1024 * 1024).build()
     private fun loader(disk: DiskCache) = DriveImageCache({ disk }, files.newFolder()) { it.readText() == "image" }
 

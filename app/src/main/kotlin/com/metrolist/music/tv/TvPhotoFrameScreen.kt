@@ -282,7 +282,7 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
             filtered.map { it.uri } to
                 filtered.filter { orientationBySource[it.sourceUri] == want }.map { it.uri }
         }
-        val preferredFirst = remember(pinnedCandidates) { pinnedCandidates.randomOrNull() }
+        val preferredFirst = remember(uris, generation) { pinnedCandidates.randomOrNull() }
         val session = remember(uris, generation, preferredFirst) { FramePlaybackSession(uris, preferredFirst = preferredFirst) }
         val landscapeNow by rememberUpdatedState(isLandscape)
         // TV screens are large; scale overlay text and icons with the short edge.

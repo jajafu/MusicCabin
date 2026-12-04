@@ -71,6 +71,10 @@
     <string name="tv_like_song_zh_tw" translatable="false">收藏歌曲</string>
     <string name="tv_unlike_song" translatable="false">Unlike</string>
     <string name="tv_unlike_song_zh_tw" translatable="false">取消收藏</string>
+    <string name="tv_liked_song_added" translatable="false">Added to liked songs: %1$s</string>
+    <string name="tv_liked_song_added_zh_tw" translatable="false">已加入喜愛歌曲：%1$s</string>
+    <string name="tv_liked_song_removed" translatable="false">Removed from liked songs: %1$s</string>
+    <string name="tv_liked_song_removed_zh_tw" translatable="false">已從喜愛歌曲移除：%1$s</string>
     <string name="tv_playlist_empty" translatable="false">This playlist has no songs yet.</string>
     <string name="tv_playlist_empty_zh_tw" translatable="false">這個歌單目前沒有歌曲。</string>
     <string name="tv_auth_logout_confirm" translatable="false">Log out of %1$s and clear synced library data on this TV?</string>
