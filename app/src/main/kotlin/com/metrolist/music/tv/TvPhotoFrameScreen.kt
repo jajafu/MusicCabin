@@ -649,8 +649,8 @@ private fun FrameOverlayContent(
                 FrameIcon(R.drawable.arrow_forward, stringResource(R.string.photo_frame_next_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onNextPhoto)
                 if (showLyrics) {
                     FrameIcon(R.drawable.lyrics, stringResource(R.string.switch_lyrics_source), uiScale, enabled = canControl, onFocused = { focusedLabel = it }, onClick = onSwitchLyrics)
-                    FrameIcon(R.drawable.remove, stringResource(R.string.lyrics_offset_decrease), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(-50) })
-                    FrameIcon(R.drawable.add, stringResource(R.string.lyrics_offset_increase), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(50) })
+                    FrameIcon(R.drawable.remove, tvLocalizedString(R.string.lyrics_offset_decrease, R.string.lyrics_offset_decrease_zh_tw), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(-50) })
+                    FrameIcon(R.drawable.add, tvLocalizedString(R.string.lyrics_offset_increase, R.string.lyrics_offset_increase_zh_tw), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(50) })
                 }
                 FrameIcon(
                     icon = if (vocalReduction) R.drawable.mic_off else R.drawable.mic,

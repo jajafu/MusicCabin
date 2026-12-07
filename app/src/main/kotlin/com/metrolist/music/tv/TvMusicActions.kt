@@ -485,25 +485,3 @@ internal fun TvPlaylistRow(
         }
     }
 }
-
-/** Home section playlist row: bookmark state comes from the library. */
-@Composable
-internal fun TvHomePlaylistRow(
-    playlist: PlaylistItem,
-    database: MusicDatabase,
-    scope: CoroutineScope,
-    saveLabel: String,
-    onOpen: () -> Unit,
-) {
-    val dbPlaylist by database.playlistByBrowseId(playlist.id).collectAsStateWithLifecycle(initialValue = null)
-    val bookmarked = dbPlaylist?.playlist?.bookmarkedAt != null
-    TvPlaylistRow(
-        title = playlist.title,
-        subtitle = listOfNotNull(playlist.author?.name, playlist.songCountText).joinToString(" · "),
-        thumbnailUrl = playlist.thumbnail,
-        bookmarked = bookmarked,
-        bookmarkLabel = saveLabel,
-        onOpen = onOpen,
-        onToggleBookmark = { tvToggleOnlinePlaylistBookmark(scope, database, playlist, emptyList()) },
-    )
-}

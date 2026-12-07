@@ -14,17 +14,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -32,8 +36,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,23 +47,21 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -73,9 +75,14 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import coil3.compose.AsyncImage
@@ -92,122 +99,89 @@ import com.metrolist.music.constants.PlayerHorizontalPadding
 import com.metrolist.music.constants.SeekExtraSeconds
 import com.metrolist.music.constants.SwipeThumbnailKey
 import com.metrolist.music.constants.ThumbnailCornerRadius
+import com.metrolist.music.tv.isAndroidTv
 import com.metrolist.music.ui.component.CastButton
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
 import kotlinx.coroutines.delay
 
-/**
- * Pre-calculated thumbnail dimensions to avoid repeated calculations during recomposition.
- * All values are computed once and cached.
- */
 @Immutable
 data class ThumbnailDimensions(
     val itemWidth: Dp,
-    val containerSize: Dp,
     val thumbnailSize: Dp,
-    val cornerRadius: Dp
+    val cornerRadius: Dp,
 )
 
-/**
- * Cached media items data to prevent recalculation on every recomposition.
- */
+@Immutable
+data class CarouselMediaItem(
+    val windowIndex: Int,
+    val mediaItem: MediaItem,
+)
+
 @Immutable
 data class MediaItemsData(
-    val items: List<MediaItem>,
-    val currentIndex: Int
+    val items: List<CarouselMediaItem>,
+    val currentIndex: Int,
+    val currentWindowIndex: Int,
 )
 
-/**
- * Calculate thumbnail dimensions once based on container size.
- * This function is marked as @Stable to indicate it produces stable results.
- * In landscape mode, uses the smaller dimension (height) to ensure square thumbnail fits.
- */
+internal fun calculateVideoAspect(videoSize: VideoSize, fallback: Float = 16f / 9f): Float {
+    val width = videoSize.width * videoSize.pixelWidthHeightRatio
+    return if (width > 0f && videoSize.height > 0) width / videoSize.height else fallback
+}
+
+private fun scaleAspect(containerW: Float, containerH: Float, aspect: Float, crop: Boolean): Pair<Float, Float> {
+    if (containerW <= 0f || containerH <= 0f || !aspect.isFinite() || aspect <= 0f) return 0f to 0f
+    val fitByHeight = (containerW / containerH > aspect) xor crop
+    return if (fitByHeight) (containerH * aspect) to containerH else containerW to (containerW / aspect)
+}
+
+internal fun fitAspectInside(containerWidth: Float, containerHeight: Float, aspectRatio: Float): Pair<Float, Float> =
+    scaleAspect(containerWidth, containerHeight, aspectRatio, crop = false)
+
+internal fun fillAspectCrop(containerWidth: Float, containerHeight: Float, aspectRatio: Float): Pair<Float, Float> =
+    scaleAspect(containerWidth, containerHeight, aspectRatio, crop = true)
+
+internal fun buildThumbnailCarouselKey(windowIndex: Int, mediaId: String, fallbackHash: Int): String =
+    "${windowIndex}_${mediaId.ifEmpty { "unknown_$fallbackHash" }}"
+
 @Stable
 private fun calculateThumbnailDimensions(
     containerWidth: Dp,
     containerHeight: Dp = containerWidth,
-    horizontalPadding: Dp = PlayerHorizontalPadding,
-    cornerRadius: Dp = ThumbnailCornerRadius,
-    isLandscape: Boolean = false
+    isLandscape: Boolean = false,
 ): ThumbnailDimensions {
-    // In landscape, use height as the constraining dimension for a square thumbnail
-    val effectiveSize = if (isLandscape) {
-        minOf(containerWidth, containerHeight) - (horizontalPadding * 2)
-    } else {
-        containerWidth - (horizontalPadding * 2)
-    }
+    val base = if (isLandscape) minOf(containerWidth, containerHeight) else containerWidth
     return ThumbnailDimensions(
         itemWidth = containerWidth,
-        containerSize = containerWidth,
-        thumbnailSize = effectiveSize,
-        cornerRadius = cornerRadius * 2
+        thumbnailSize = (base - PlayerHorizontalPadding * 2).coerceAtLeast(0.dp),
+        cornerRadius = ThumbnailCornerRadius * 2,
     )
 }
 
-/**
- * Get media items for the thumbnail carousel.
- * Calculates previous, current, and next items based on shuffle mode.
- */
 @Stable
-private fun getMediaItems(
-    player: Player,
-    swipeThumbnail: Boolean
-): MediaItemsData {
+private fun getMediaItems(player: Player?, swipeThumbnail: Boolean): MediaItemsData {
+    if (player == null) return MediaItemsData(emptyList(), -1, C.INDEX_UNSET)
     val timeline = player.currentTimeline
     val currentIndex = player.currentMediaItemIndex
-    val shuffleModeEnabled = player.shuffleModeEnabled
-    
-    val currentMediaItem = try {
-        player.currentMediaItem
-    } catch (e: Exception) { null }
-    
-    val previousMediaItem = if (swipeThumbnail && !timeline.isEmpty) {
-        val previousIndex = timeline.getPreviousWindowIndex(
-            currentIndex,
-            Player.REPEAT_MODE_OFF,
-            shuffleModeEnabled
-        )
-        if (previousIndex != C.INDEX_UNSET) {
-            try { player.getMediaItemAt(previousIndex) } catch (e: Exception) { null }
-        } else null
-    } else null
+    val shuffle = player.shuffleModeEnabled
 
-    val nextMediaItem = if (swipeThumbnail && !timeline.isEmpty) {
-        val nextIndex = timeline.getNextWindowIndex(
-            currentIndex,
-            Player.REPEAT_MODE_OFF,
-            shuffleModeEnabled
-        )
-        if (nextIndex != C.INDEX_UNSET) {
-            try { player.getMediaItemAt(nextIndex) } catch (e: Exception) { null }
-        } else null
-    } else null
+    fun itemAt(index: Int): CarouselMediaItem? =
+        if (index == C.INDEX_UNSET) null
+        else runCatching { CarouselMediaItem(index, player.getMediaItemAt(index)) }.getOrNull()
 
-    val items = listOfNotNull(previousMediaItem, currentMediaItem, nextMediaItem)
-    val currentMediaIndex = items.indexOf(currentMediaItem)
-    
-    return MediaItemsData(items, currentMediaIndex)
-}
+    val currentItem = runCatching { player.currentMediaItem?.let { CarouselMediaItem(currentIndex, it) } }.getOrNull()
+    val canQueryNeighbors = swipeThumbnail && !timeline.isEmpty && currentIndex != C.INDEX_UNSET
+    val prevItem = if (canQueryNeighbors) itemAt(timeline.getPreviousWindowIndex(currentIndex, Player.REPEAT_MODE_OFF, shuffle)) else null
+    val nextItem = if (canQueryNeighbors) itemAt(timeline.getNextWindowIndex(currentIndex, Player.REPEAT_MODE_OFF, shuffle)) else null
 
-/**
- * Get text color based on player background style.
- * Computed once per background style change.
- */
-@Stable
-@Composable
-private fun getTextColor(playerBackground: PlayerBackgroundStyle): Color {
-    return when (playerBackground) {
-        PlayerBackgroundStyle.DEFAULT -> MaterialTheme.colorScheme.onBackground
-        PlayerBackgroundStyle.BLUR -> Color.White
-        PlayerBackgroundStyle.GRADIENT -> Color.White
-    }
+    val items = listOfNotNull(prevItem, currentItem, nextItem).distinctBy { it.windowIndex }
+    return MediaItemsData(items, items.indexOfFirst { it.windowIndex == currentIndex }, currentIndex)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Thumbnail(
-    sliderPositionProvider: () -> Long?,
     modifier: Modifier = Modifier,
     isPlayerExpanded: () -> Boolean = { true },
     isLandscape: Boolean = false,
@@ -216,70 +190,78 @@ fun Thumbnail(
     val playerConnection = LocalPlayerConnection.current ?: return
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Collect states
+    val flowPlayer by playerConnection.service.playerFlow.collectAsState()
+    val activePlayer = flowPlayer ?: remember(playerConnection) { runCatching { playerConnection.player }.getOrNull() }
+
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
     val error by playerConnection.error.collectAsState()
+    val isPlaying by playerConnection.isPlaying.collectAsState()
     val queueTitle by playerConnection.queueTitle.collectAsStateWithLifecycle()
+    val queueWindows by playerConnection.queueWindows.collectAsStateWithLifecycle()
+    val currentMediaItemIndex by playerConnection.currentMediaItemIndex.collectAsStateWithLifecycle()
+    val shuffleModeEnabled by playerConnection.shuffleModeEnabled.collectAsStateWithLifecycle()
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsStateWithLifecycle()
     val canSkipNext by playerConnection.canSkipNext.collectAsStateWithLifecycle()
 
-    // Preferences - computed once
-    // Disable swipe for Listen Together guests
     val swipeThumbnailPref by rememberPreference(SwipeThumbnailKey, true)
     val swipeThumbnail = swipeThumbnailPref && !isListenTogetherGuest
     val hidePlayerThumbnail by rememberPreference(HidePlayerThumbnailKey, false)
     val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
     val musicVideoPlayback by rememberPreference(MusicVideoPlaybackKey, false)
-    val isVideoSong = musicVideoPlayback && mediaMetadata?.isVideoSong == true
-    // Per-song switch: turning video off keeps the muxed stream's audio and shows the cover.
+    val isTv = remember(context) { isAndroidTv(context) }
+    val isVideoSong = musicVideoPlayback && !isTv && mediaMetadata?.isVideoSong == true
     var videoSurfaceEnabled by rememberSaveable(mediaMetadata?.id) { mutableStateOf(true) }
-    val showVideoSurface = isVideoSong && videoSurfaceEnabled
-    val playerBackground by rememberEnumPreference(
-        key = PlayerBackgroundStyleKey,
-        defaultValue = PlayerBackgroundStyle.DEFAULT
-    )
-    
-    // Pre-calculate text color based on background style
-    val textBackgroundColor = getTextColor(playerBackground)
-    
-    // Grid state
-    val thumbnailLazyGridState = rememberLazyGridState()
-    
-    // Calculate media items data - memoized
-    val mediaItemsData by remember(
-        playerConnection.player.currentMediaItemIndex,
-        playerConnection.player.shuffleModeEnabled,
-        swipeThumbnail,
-        mediaMetadata
-    ) {
-        derivedStateOf {
-            getMediaItems(playerConnection.player, swipeThumbnail)
-        }
+    var videoCropEnabled by rememberSaveable { mutableStateOf(false) }
+    val showVideoSurface = isVideoSong && videoSurfaceEnabled && !hidePlayerThumbnail
+    val playerBackground by rememberEnumPreference(PlayerBackgroundStyleKey, PlayerBackgroundStyle.DEFAULT)
+
+    var isLifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
-    
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isLifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val shouldDecodeVideo = showVideoSurface && error == null && isLifecycleStarted
+    LaunchedEffect(shouldDecodeVideo, playerConnection) {
+        playerConnection.service.setVideoRenderActive(shouldDecodeVideo)
+    }
+    DisposableEffect(playerConnection) {
+        onDispose { playerConnection.service.setVideoRenderActive(false) }
+    }
+
+    val textBackgroundColor = if (playerBackground == PlayerBackgroundStyle.DEFAULT) {
+        MaterialTheme.colorScheme.onBackground
+    } else {
+        Color.White
+    }
+    val thumbnailLazyGridState = rememberLazyGridState()
+
+    val mediaItemsData by remember(activePlayer, currentMediaItemIndex, shuffleModeEnabled, queueWindows, swipeThumbnail, mediaMetadata) {
+        derivedStateOf { getMediaItems(activePlayer, swipeThumbnail) }
+    }
     val mediaItems = mediaItemsData.items
     val currentMediaIndex = mediaItemsData.currentIndex
 
-    // Snap behavior - created once per grid state
     val thumbnailSnapLayoutInfoProvider = remember(thumbnailLazyGridState) {
         ThumbnailSnapLayoutInfoProvider(
             lazyGridState = thumbnailLazyGridState,
-            positionInLayout = { layoutSize, itemSize ->
-                (layoutSize / 2f - itemSize / 2f)
-            },
-            velocityThreshold = 500f
+            positionInLayout = { layoutSize, itemSize -> layoutSize / 2f - itemSize / 2f },
+            velocityThreshold = 500f,
         )
     }
 
-    // Current item tracking - derived state for efficiency
     val currentItem by remember { derivedStateOf { thumbnailLazyGridState.firstVisibleItemIndex } }
     val itemScrollOffset by remember { derivedStateOf { thumbnailLazyGridState.firstVisibleItemScrollOffset } }
 
-    // Handle swipe to change song
     LaunchedEffect(itemScrollOffset) {
         if (!thumbnailLazyGridState.isScrollInProgress || !swipeThumbnail || itemScrollOffset != 0 || currentMediaIndex < 0) return@LaunchedEffect
-
         if (currentItem > currentMediaIndex && canSkipNext) {
             playerConnection.seekToNext()
         } else if (currentItem < currentMediaIndex && canSkipPrevious) {
@@ -287,143 +269,100 @@ fun Thumbnail(
         }
     }
 
-    // Update position when song changes
     LaunchedEffect(mediaMetadata, canSkipPrevious, canSkipNext) {
         val index = maxOf(0, currentMediaIndex)
-        if (index >= 0 && index < mediaItems.size) {
+        if (index in mediaItems.indices) {
             try {
                 thumbnailLazyGridState.animateScrollToItem(index)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 thumbnailLazyGridState.scrollToItem(index)
             }
         }
     }
 
-    LaunchedEffect(playerConnection.player.currentMediaItemIndex) {
+    LaunchedEffect(currentMediaItemIndex) {
         val index = mediaItemsData.currentIndex
-        if (index >= 0 && index != currentItem) {
-            thumbnailLazyGridState.scrollToItem(index)
-        }
+        if (index >= 0 && index != currentItem) thumbnailLazyGridState.scrollToItem(index)
     }
 
-    // Seek effect state
     var showSeekEffect by remember { mutableStateOf(false) }
     var seekDirection by remember { mutableStateOf("") }
 
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                // TextureView cannot be merged into an offscreen layer; only the thumbnail
-                // carousel needs the hardware layer, so skip it while video is showing.
-                if (!showVideoSurface) {
-                    compositingStrategy = CompositingStrategy.Offscreen
-                }
-            }
-    ) {
-        // Error view
+    Box(modifier = modifier) {
         AnimatedVisibility(
             visible = error != null,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier
-                .padding(32.dp)
-                .align(Alignment.Center),
+            modifier = Modifier.padding(32.dp).align(Alignment.Center),
         ) {
-            error?.let { playbackError ->
-                PlaybackError(
-                    error = playbackError,
-                    retry = playerConnection.player::prepare,
-                )
-            }
+            error?.let { PlaybackError(error = it, retry = { activePlayer?.prepare() }) }
         }
 
-        // Main thumbnail view
         AnimatedVisibility(
             visible = error == null,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (!isLandscape) Modifier.statusBarsPadding() else Modifier),
+            modifier = Modifier.fillMaxSize().then(if (!isLandscape) Modifier.statusBarsPadding() else Modifier),
         ) {
             Column(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = if (isLandscape) Arrangement.Center else Arrangement.Top
+                verticalArrangement = if (isLandscape) Arrangement.Center else Arrangement.Top,
             ) {
-                // Now Playing header - hide in landscape mode
                 if (!isLandscape) {
-                    ThumbnailHeader(
-                        queueTitle = queueTitle,
-                        albumTitle = mediaMetadata?.album?.title,
-                        textColor = textBackgroundColor
-                    )
+                    ThumbnailHeader(queueTitle, mediaMetadata?.album?.title, textBackgroundColor)
                 }
-                
-                // Thumbnail content
+
                 BoxWithConstraints(
                     contentAlignment = Alignment.Center,
-                    modifier = if (isLandscape) {
-                        Modifier.weight(1f, false)
-                    } else {
-                        Modifier.fillMaxSize()
-                    }
+                    modifier = if (isLandscape) Modifier.weight(1f, false) else Modifier.fillMaxSize(),
                 ) {
-                    // Calculate dimensions once per size change, considering landscape mode
                     val dimensions = remember(maxWidth, maxHeight, isLandscape) {
-                        calculateThumbnailDimensions(
-                            containerWidth = maxWidth,
-                            containerHeight = maxHeight,
-                            isLandscape = isLandscape
-                        )
+                        calculateThumbnailDimensions(maxWidth, maxHeight, isLandscape)
                     }
-
-                    // Remember the onSeek callback to prevent recomposition
                     val onSeekCallback = remember {
-                        { direction: String, showEffect: Boolean ->
+                        { direction: String, show: Boolean ->
                             seekDirection = direction
-                            showSeekEffect = showEffect
+                            showSeekEffect = show
                         }
                     }
-                    
-                    // Derive scroll enabled state to prevent unnecessary recomposition
                     val isScrollEnabled by remember(swipeThumbnail) {
                         derivedStateOf { swipeThumbnail && isPlayerExpanded() }
                     }
-                    
+
                     LazyHorizontalGrid(
                         state = thumbnailLazyGridState,
                         rows = GridCells.Fixed(1),
                         flingBehavior = rememberSnapFlingBehavior(thumbnailSnapLayoutInfoProvider),
                         userScrollEnabled = isScrollEnabled,
-                        // Landscape pages always span the whole area beside the controls,
-                        // for the video and the cover alike, so switching to the cover does
-                        // not shrink it into a square.
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
                     ) {
                         items(
                             items = mediaItems,
-                            key = { item -> 
-                                item.mediaId.ifEmpty { "unknown_${item.hashCode()}" }
-                            }
-                        ) { item ->
+                            key = { buildThumbnailCarouselKey(it.windowIndex, it.mediaItem.mediaId, it.mediaItem.hashCode()) },
+                        ) { carouselItem ->
+                            val isCurrentItem = carouselItem.windowIndex == mediaItemsData.currentWindowIndex
                             ThumbnailItem(
-                                item = item,
+                                carouselItem = carouselItem,
                                 dimensions = dimensions,
                                 hidePlayerThumbnail = hidePlayerThumbnail,
                                 cropAlbumArt = cropAlbumArt,
                                 textBackgroundColor = textBackgroundColor,
                                 layoutDirection = layoutDirection,
                                 onSeek = onSeekCallback,
-                                playerConnection = playerConnection,
+                                activePlayer = activePlayer,
+                                isPlaying = isPlaying,
                                 context = context,
                                 isLandscape = isLandscape,
                                 isListenTogetherGuest = isListenTogetherGuest,
+                                isCurrentItem = isCurrentItem,
                                 currentMediaId = mediaMetadata?.id,
                                 currentMediaThumbnail = mediaMetadata?.thumbnailUrl,
                                 isVideoSong = isVideoSong,
                                 showVideoSurface = showVideoSurface,
+                                videoCropEnabled = videoCropEnabled,
                                 onToggleVideoSurface = { videoSurfaceEnabled = !videoSurfaceEnabled },
+                                onToggleVideoCrop = { videoCropEnabled = !videoCropEnabled },
                             )
                         }
                     }
@@ -431,7 +370,6 @@ fun Thumbnail(
             }
         }
 
-        // Seek effect
         LaunchedEffect(showSeekEffect) {
             if (showSeekEffect) {
                 delay(1000)
@@ -443,375 +381,397 @@ fun Thumbnail(
             visible = showSeekEffect,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.Center)
+            modifier = Modifier.align(Alignment.Center),
         ) {
-            SeekEffectOverlay(seekDirection = seekDirection)
+            Text(
+                text = seekDirection,
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                    .padding(8.dp),
+            )
         }
     }
 }
 
-/**
- * Header component showing "Now Playing" and queue/album title.
- */
 @Composable
 private fun ThumbnailHeader(
     queueTitle: String?,
     albumTitle: String?,
     textColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.fillMaxWidth().padding(horizontal = 64.dp, vertical = 8.dp),
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 48.dp)
-        ) {
+        Text(
+            text = stringResource(R.string.now_playing),
+            style = MaterialTheme.typography.titleMedium,
+            color = textColor,
+        )
+        val playingFrom = queueTitle ?: albumTitle
+        if (!playingFrom.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
             Text(
-                text = stringResource(R.string.now_playing),
+                text = playingFrom,
                 style = MaterialTheme.typography.titleMedium,
-                color = textColor
+                color = textColor.copy(alpha = 0.8f),
+                maxLines = 1,
+                modifier = Modifier.basicMarquee(),
             )
-            val playingFrom = queueTitle ?: albumTitle
-            if (!playingFrom.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = playingFrom,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = textColor.copy(alpha = 0.8f),
-                    maxLines = 1,
-                    modifier = Modifier.basicMarquee()
-                )
-            }
         }
     }
 }
 
-/**
- * Individual thumbnail item in the carousel.
- */
 @Composable
 private fun ThumbnailItem(
-    item: MediaItem,
+    carouselItem: CarouselMediaItem,
     dimensions: ThumbnailDimensions,
     hidePlayerThumbnail: Boolean,
     cropAlbumArt: Boolean,
     textBackgroundColor: Color,
     layoutDirection: LayoutDirection,
     onSeek: (String, Boolean) -> Unit,
-    playerConnection: com.metrolist.music.playback.PlayerConnection,
+    activePlayer: ExoPlayer?,
+    isPlaying: Boolean,
     context: android.content.Context,
-    isLandscape: Boolean = false,
-    isListenTogetherGuest: Boolean = false,
-    currentMediaId: String? = null,
-    currentMediaThumbnail: String? = null,
-    isVideoSong: Boolean = false,
-    showVideoSurface: Boolean = false,
-    onToggleVideoSurface: () -> Unit = {},
+    isLandscape: Boolean,
+    isListenTogetherGuest: Boolean,
+    isCurrentItem: Boolean,
+    currentMediaId: String?,
+    currentMediaThumbnail: String?,
+    isVideoSong: Boolean,
+    showVideoSurface: Boolean,
+    videoCropEnabled: Boolean,
+    onToggleVideoSurface: () -> Unit,
+    onToggleVideoCrop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val item = carouselItem.mediaItem
     val incrementalSeekSkipEnabled by rememberPreference(SeekExtraSeconds, defaultValue = false)
     var skipMultiplier by remember { mutableIntStateOf(1) }
     var lastTapTime by remember { mutableLongStateOf(0L) }
-    val isCurrentVideoItem = isVideoSong && item.mediaId == currentMediaId
-    val videoVisible = showVideoSurface && isCurrentVideoItem
-    // In landscape every carousel cell fills the area beside the controls, whether it
-    // shows the video or the cover, so the artwork is not confined to a small square.
-    val fullAreaCell = isLandscape
+    val isCurrentVideoItem = isVideoSong && isCurrentItem && !hidePlayerThumbnail
+    val videoPlayer = if (showVideoSurface && isCurrentItem) activePlayer else null
+    var videoFrameVisible by remember(carouselItem.windowIndex, item.mediaId) { mutableStateOf(false) }
+    LaunchedEffect(videoPlayer) {
+        if (videoPlayer == null) videoFrameVisible = false
+    }
+    val showVideoFrame = videoPlayer != null && videoFrameVisible
 
     Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
             .width(dimensions.itemWidth)
             .fillMaxSize()
             .then(
-                if (fullAreaCell) {
-                    Modifier
-                } else {
-                    Modifier.padding(horizontal = PlayerHorizontalPadding)
-                }
+                if (isLandscape) Modifier.padding(start = 16.dp, end = 8.dp)
+                else Modifier.padding(horizontal = PlayerHorizontalPadding)
             )
-            .graphicsLayer {
-                // Keep the hardware layer for smooth carousel animation, except while a
-                // TextureView is attached (it cannot render inside an offscreen layer).
-                if (!videoVisible) {
-                    compositingStrategy = CompositingStrategy.Offscreen
-                }
-            }
-            .pointerInput(Unit) {
+            .pointerInput(isListenTogetherGuest, layoutDirection, activePlayer) {
                 detectTapGestures(
                     onDoubleTap = { offset ->
                         if (isListenTogetherGuest) return@detectTapGestures
-
-                        val currentPosition = playerConnection.player.currentPosition
-                        val duration = playerConnection.player.duration
-
+                        val player = activePlayer ?: return@detectTapGestures
                         val now = System.currentTimeMillis()
-                        if (incrementalSeekSkipEnabled && now - lastTapTime < 1000) {
-                            skipMultiplier++
-                        } else {
-                            skipMultiplier = 1
-                        }
+                        skipMultiplier = if (incrementalSeekSkipEnabled && now - lastTapTime < 1000) skipMultiplier + 1 else 1
                         lastTapTime = now
 
                         val skipAmount = 5000 * skipMultiplier
-
                         val isLeftSide = (layoutDirection == LayoutDirection.Ltr && offset.x < size.width / 2) ||
-                                (layoutDirection == LayoutDirection.Rtl && offset.x > size.width / 2)
-
+                            (layoutDirection == LayoutDirection.Rtl && offset.x > size.width / 2)
+                        val pos = player.currentPosition
+                        val dur = player.duration
                         if (isLeftSide) {
-                            playerConnection.player.seekTo((currentPosition - skipAmount).coerceAtLeast(0))
+                            player.seekTo((pos - skipAmount).coerceAtLeast(0))
                             onSeek(context.getString(R.string.seek_backward_dynamic, skipAmount / 1000), true)
                         } else {
-                            playerConnection.player.seekTo((currentPosition + skipAmount).coerceAtMost(duration))
+                            player.seekTo(if (dur > 0) (pos + skipAmount).coerceAtMost(dur) else pos + skipAmount)
                             onSeek(context.getString(R.string.seek_forward_dynamic, skipAmount / 1000), true)
                         }
                     }
                 )
             },
-        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = if (fullAreaCell) {
-                Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(dimensions.cornerRadius))
-            } else {
-                Modifier
-                    .size(dimensions.thumbnailSize)
-                    .clip(RoundedCornerShape(dimensions.cornerRadius))
-            }
-        ) {
-            when {
-                hidePlayerThumbnail -> {
-                    HiddenThumbnailPlaceholder(textBackgroundColor = textBackgroundColor)
-                }
-                else -> {
-                    val artworkUriToUse = if (item.mediaId == currentMediaId && !currentMediaThumbnail.isNullOrBlank()) {
-                        currentMediaThumbnail
-                    } else {
-                        item.mediaMetadata.artworkUri?.toString()
-                    }
-
-                    Box(Modifier.fillMaxSize()) {
-                        ThumbnailImage(
-                            artworkUri = artworkUriToUse,
-                            cropArtwork = cropAlbumArt,
-                        )
-                        if (videoVisible) {
-                            VideoSurface(
-                                player = playerConnection.player,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                }
-            }
-
+        val mediaOverlay: @Composable BoxScope.(Boolean) -> Unit = { isOnVideoFrame ->
             if (isCurrentVideoItem) {
-                IconButton(
-                    onClick = onToggleVideoSurface,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+                ) {
+                    VideoOverlayIconButton(
+                        iconRes = if (videoPlayer != null) R.drawable.music_note else R.drawable.slow_motion_video,
+                        contentDescription = stringResource(
+                            if (videoPlayer != null) R.string.music_video_audio_only else R.string.music_video_show_video
+                        ),
+                        onClick = onToggleVideoSurface,
+                    )
+                    if (isOnVideoFrame) {
+                        VideoOverlayIconButton(
+                            iconRes = if (videoCropEnabled) R.drawable.fullscreen else R.drawable.crop,
+                            contentDescription = stringResource(
+                                if (videoCropEnabled) R.string.music_video_fit else R.string.music_video_crop
+                            ),
+                            onClick = onToggleVideoCrop,
+                        )
+                    }
+                }
+            }
+            CastButton(
+                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
+                tintColor = if (isOnVideoFrame) Color.White else textBackgroundColor,
+            )
+        }
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = if (isLandscape) Modifier.fillMaxSize() else Modifier.size(dimensions.thumbnailSize),
+        ) {
+            if (hidePlayerThumbnail) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .size(36.dp)
-                        .background(Color.Black.copy(alpha = 0.35f), CircleShape),
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(dimensions.cornerRadius))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        painter = painterResource(
-                            if (videoVisible) R.drawable.music_note else R.drawable.slow_motion_video
-                        ),
-                        contentDescription = stringResource(
-                            if (videoVisible) R.string.music_video_audio_only else R.string.music_video_show_video
-                        ),
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
+                        painter = painterResource(R.drawable.small_icon),
+                        contentDescription = stringResource(R.string.hide_player_thumbnail),
+                        tint = textBackgroundColor.copy(alpha = 0.7f),
+                        modifier = Modifier.size(120.dp),
+                    )
+                    CastButton(
+                        modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
+                        tintColor = textBackgroundColor,
+                    )
+                }
+            } else {
+                val artworkUri = if (item.mediaId == currentMediaId && !currentMediaThumbnail.isNullOrBlank()) {
+                    currentMediaThumbnail
+                } else {
+                    item.mediaMetadata.artworkUri?.toString()
+                }
+                if (!showVideoFrame) {
+                    ThumbnailImage(
+                        artworkUri = artworkUri,
+                        cropArtwork = cropAlbumArt,
+                        cornerRadius = dimensions.cornerRadius,
+                        overlay = { mediaOverlay(false) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (videoPlayer != null) {
+                    VideoSurface(
+                        player = videoPlayer,
+                        cropVideo = videoCropEnabled,
+                        keepScreenOn = isPlaying,
+                        cornerRadius = dimensions.cornerRadius,
+                        onVideoFrameVisibilityChanged = { videoFrameVisible = it },
+                        overlay = { if (showVideoFrame) mediaOverlay(true) },
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
-
-            // Cast button at top-right corner of thumbnail
-            CastButton(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp),
-                tintColor = textBackgroundColor
-            )
         }
     }
 }
 
+@Composable
+private fun VideoOverlayIconButton(
+    iconRes: Int,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.58f), CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.30f), CircleShape),
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
 /**
- * Renders the player's video output into a TextureView. TextureView (unlike SurfaceView)
- * participates in Compose layout and transitions, and it is left non-opaque so the cover
- * still shows through if the stream turns out to be audio-only.
+ * Renders player video into a TextureView while keeping Surface ownership on the TextureView
+ * listener so ExoPlayer swaps (crossfade / AudioTrackPlaybackParams) rebind cleanly without
+ * releasing a live Surface.
  */
 @Composable
 private fun VideoSurface(
     player: ExoPlayer,
+    cropVideo: Boolean,
+    keepScreenOn: Boolean,
+    cornerRadius: Dp,
+    onVideoFrameVisibilityChanged: (Boolean) -> Unit,
+    overlay: @Composable BoxScope.() -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var videoAspect by remember { mutableFloatStateOf(16f / 9f) }
-    var surface by remember { mutableStateOf<Surface?>(null) }
-    // The letterbox backdrop only appears once real video frames arrive, so a failed
-    // resolution (audio fallback) still shows the album art underneath.
+    val currentPlayer by rememberUpdatedState(player)
+    val onVisibilityChanged by rememberUpdatedState(onVideoFrameVisibilityChanged)
+
+    var videoAspect by remember { mutableFloatStateOf(calculateVideoAspect(player.videoSize)) }
+    var attachedSurface by remember { mutableStateOf<Surface?>(null) }
+    var hasSelectedVideoTrack by remember(player) {
+        mutableStateOf(player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO))
+    }
     var hasRenderedFrame by remember { mutableStateOf(false) }
 
+    val videoShowing = hasRenderedFrame && hasSelectedVideoTrack
+    LaunchedEffect(videoShowing) { onVisibilityChanged(videoShowing) }
+    DisposableEffect(Unit) { onDispose { onVisibilityChanged(false) } }
+
     DisposableEffect(player) {
+        fun syncTrackSelection(tracks: Tracks) {
+            val selected = tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+            hasSelectedVideoTrack = selected
+            if (!selected) hasRenderedFrame = false
+        }
+
+        videoAspect = calculateVideoAspect(player.videoSize, fallback = videoAspect)
+        syncTrackSelection(player.currentTracks)
+
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                val width = videoSize.width * videoSize.pixelWidthHeightRatio
-                if (width > 0f && videoSize.height > 0) {
-                    videoAspect = width / videoSize.height
+                videoAspect = calculateVideoAspect(videoSize, fallback = videoAspect)
+            }
+
+            override fun onTracksChanged(tracks: Tracks) = syncTrackSelection(tracks)
+
+            override fun onRenderedFirstFrame() {
+                if (player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+                    hasSelectedVideoTrack = true
+                    hasRenderedFrame = true
                 }
             }
         }
         player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            surface?.let(player::clearVideoSurface)
-            surface?.release()
-            surface = null
-        }
+        onDispose { player.removeListener(listener) }
     }
 
-    BoxWithConstraints(modifier) {
-        if (hasRenderedFrame) {
-            Box(Modifier.matchParentSize().background(Color.Black))
-        }
-        // Fit the video inside whatever the cell measures (square in portrait, the
-        // whole side panel in landscape) and letterbox the leftover space. Sizing the
-        // view itself keeps the aspect ratio exact for any container shape.
-        val containerWidth = maxWidth
-        val containerHeight = maxHeight
-        val videoWidth: Dp
-        val videoHeight: Dp
-        if (
-            containerHeight != Dp.Infinity &&
-            containerWidth / containerHeight > videoAspect
-        ) {
-            videoHeight = containerHeight
-            videoWidth = Dp(containerHeight.value * videoAspect)
-        } else {
-            videoWidth = containerWidth
-            videoHeight = Dp(containerWidth.value / videoAspect)
-        }
-        AndroidView(
+    DisposableEffect(player, attachedSurface) {
+        val surface = attachedSurface
+        if (surface != null && surface.isValid) player.setVideoSurface(surface)
+        onDispose { surface?.let(player::clearVideoSurface) }
+    }
+
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        val containerW = maxWidth.value
+        val containerH = if (maxHeight == Dp.Infinity) containerW else maxHeight.value
+        val (frameW, frameH) = if (cropVideo) containerW to containerH else fitAspectInside(containerW, containerH, videoAspect)
+        val (surfaceW, surfaceH) = if (cropVideo) fillAspectCrop(containerW, containerH, videoAspect) else frameW to frameH
+
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(videoWidth, videoHeight)
-                .align(Alignment.Center),
-            factory = { context ->
-                TextureView(context).apply {
-                    isOpaque = false
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(
-                            surfaceTexture: SurfaceTexture,
-                            width: Int,
-                            height: Int,
-                        ) {
-                            surface?.release()
-                            val newSurface = Surface(surfaceTexture)
-                            surface = newSurface
-                            player.setVideoSurface(newSurface)
-                        }
+                .size(frameW.dp, frameH.dp)
+                .clip(RoundedCornerShape(cornerRadius))
+                .then(if (videoShowing) Modifier.background(Color.Black) else Modifier),
+        ) {
+            AndroidView(
+                modifier = Modifier.requiredSize(surfaceW.dp, surfaceH.dp),
+                factory = { context ->
+                    TextureView(context).apply {
+                        isOpaque = false
+                        this.keepScreenOn = keepScreenOn
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                attachedSurface?.release()
+                                attachedSurface = Surface(st)
+                            }
 
-                        override fun onSurfaceTextureSizeChanged(
-                            surfaceTexture: SurfaceTexture,
-                            width: Int,
-                            height: Int,
-                        ) = Unit
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
 
-                        override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
-                            surface?.let(player::clearVideoSurface)
-                            surface?.release()
-                            surface = null
-                            return true
-                        }
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                val oldSurface = attachedSurface
+                                attachedSurface = null
+                                oldSurface?.let {
+                                    currentPlayer.clearVideoSurface(it)
+                                    it.release()
+                                }
+                                return true
+                            }
 
-                        override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
-                            // Fires for every frame; only the first transition matters.
-                            if (!hasRenderedFrame) hasRenderedFrame = true
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                if (!hasRenderedFrame && currentPlayer.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+                                    hasSelectedVideoTrack = true
+                                    hasRenderedFrame = true
+                                }
+                            }
                         }
                     }
-                }
-            },
-        )
+                },
+                update = { it.keepScreenOn = keepScreenOn },
+            )
+            overlay()
+        }
     }
 }
 
-/**
- * Placeholder shown when thumbnail is hidden.
- */
-@Composable
-private fun HiddenThumbnailPlaceholder(
-    textBackgroundColor: Color,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.small_icon),
-            contentDescription = stringResource(R.string.hide_player_thumbnail),
-            modifier = Modifier.size(120.dp)
-        )
-    }
-}
-
-/**
- * Actual thumbnail image with caching and hardware layer rendering.
- */
 @Composable
 private fun ThumbnailImage(
     artworkUri: String?,
     cropArtwork: Boolean,
-    modifier: Modifier = Modifier
+    cornerRadius: Dp,
+    overlay: @Composable BoxScope.() -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                // Use offscreen compositing for hardware acceleration during animations
-                compositingStrategy = CompositingStrategy.Offscreen
-            }
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(artworkUri)
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .diskCachePolicy(CachePolicy.ENABLED)
-                .networkCachePolicy(CachePolicy.ENABLED)
-                .build(),
-            contentDescription = null,
-            contentScale = if (cropArtwork) ContentScale.Crop else ContentScale.Fit,
-            modifier = Modifier.fillMaxSize()
-        )
+    val context = LocalContext.current
+    val imageRequest = remember(context, artworkUri) {
+        ImageRequest.Builder(context)
+            .data(artworkUri)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .networkCachePolicy(CachePolicy.ENABLED)
+            .build()
     }
-}
+    var imageAspect by remember(artworkUri) { mutableStateOf<Float?>(null) }
 
-/**
- * Seek effect overlay showing seek direction.
- */
-@Composable
-private fun SeekEffectOverlay(
-    seekDirection: String,
-    modifier: Modifier = Modifier
-) {
-    Text(
-        text = seekDirection,
-        color = Color.White,
-        fontSize = 16.sp,
-        fontWeight = FontWeight.Bold,
-        textAlign = TextAlign.Center,
-        modifier = modifier
-            .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-            .padding(8.dp)
-    )
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        val containerW = maxWidth.value
+        val containerH = if (maxHeight == Dp.Infinity) containerW else maxHeight.value
+        val loadedAspect = imageAspect
+        val frameModifier = when {
+            cropArtwork -> Modifier.fillMaxSize()
+            loadedAspect != null -> {
+                val (w, h) = fitAspectInside(containerW, containerH, loadedAspect)
+                Modifier.size(w.dp, h.dp)
+            }
+            else -> Modifier.size(minOf(containerW, containerH).dp)
+        }
+
+        Box(
+            modifier = frameModifier
+                .clip(RoundedCornerShape(cornerRadius))
+                .then(if (loadedAspect == null) Modifier.background(MaterialTheme.colorScheme.surfaceVariant) else Modifier),
+        ) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = null,
+                contentScale = if (cropArtwork) ContentScale.Crop else ContentScale.Fit,
+                onSuccess = { state ->
+                    val image = state.result.image
+                    if (image.width > 0 && image.height > 0) {
+                        imageAspect = image.width.toFloat() / image.height.toFloat()
+                    }
+                },
+                onError = { imageAspect = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+            overlay()
+        }
+    }
 }

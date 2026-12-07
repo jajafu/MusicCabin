@@ -124,3 +124,12 @@ fun Player.setOffloadEnabled(enabled: Boolean) {
                 .build()
         ).build()
 }
+
+fun Player.setVideoTrackEnabled(enabled: Boolean) {
+    val shouldDisable = !enabled
+    val currentlyDisabled = C.TRACK_TYPE_VIDEO in trackSelectionParameters.disabledTrackTypes
+    if (currentlyDisabled == shouldDisable) return
+    trackSelectionParameters = trackSelectionParameters.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, shouldDisable)
+        .build()
+}

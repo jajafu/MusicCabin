@@ -4,6 +4,26 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.18
+
+### 中文
+
+- 修正 Android TV 相框 KTV 控制列下方提示：將歌詞偏移「−」與「＋」按鈕取得焦點時顯示的英文說明，補上繁體中文對映（「減少歌詞偏移」與「增加歌詞偏移」），與其他 TV 介面提示一致。
+- 修正播放頁封面與音樂錄影帶（MV）顯示的多項穩定性與介面問題：
+  - `VideoSurface` 重新進入畫面時立即同步目前的 `player.videoSize`，修正收合播放器、切看歌詞或旋轉螢幕後 4:3／直式 MV 被重置回 16:9 變形的問題；並在 Crossfade 切換或重建播放器時透過 `playerFlow` 重新綁定 `Surface`，避免黑屏。
+  - 監聽視訊軌選擇狀態，當串流因 403 降級為純音訊時立即隱藏黑底露回專輯封面；並於切換為純聲音、收合播放器、顯示歌詞或進入背景時停用 ExoPlayer 視訊軌解碼，降低耗電與發熱，播放 MV 畫面期間則自動維持螢幕恆亮。
+  - 修正 MV 快取鍵（`#video`）與下一首預載（Prefetch）未對齊導致重複走網路與重複預載的問題；修正播放清單含連續重複曲目時封面輪播因重複 key 閃退，並改以響應式佇列／隨機狀態更新輪播。
+  - 優化橫向車機／平板版面與視覺細節：補齊左側內距、取消過大的純黑 letterbox 邊框改以圓角貼合影片或封面實際比例、新增影片「等比完整／滿版填滿」切換按鈕並強化左上角控制鈕對比與 44dp 觸控面積、修正淺色主題下 Cast 按鈕與隱藏封面／Android TV 狀態不一致，以及在 Android 11（API < 31）為模糊背景補上漸層色回退避免低解析度馬賽克；版本 code 344，無資料庫 schema 變更。
+
+### English
+
+- Fixed the Android TV Photo Frame KTV control hint showing English for the lyrics offset − and + buttons: both focus labels now have Traditional Chinese mappings ("減少歌詞偏移" and "增加歌詞偏移"), matching the rest of the TV interface.
+- Fixed player cover artwork and music video (MV) playback stability, caching, and UI issues:
+  - Seeded `VideoSurface` aspect ratio from the active `player.videoSize` on re-entry so 4:3 or vertical MVs no longer stretch back to 16:9 after collapsing the player, toggling lyrics, or rotating; subscribed to `service.playerFlow` and preserved TextureView `Surface` ownership so crossfade swaps and player recreations rebind cleanly without black screens.
+  - Tracked active video track selection so 403 audio-only fallbacks immediately uncover the album art, disabled ExoPlayer video track decoding whenever the video surface is hidden, in lyrics/collapsed sheet, or backgrounded to save battery, and enabled `keepScreenOn` on the video surface while playing.
+  - Aligned `#video` cache lookups in `createDataSourceFactory` and `prefetchTrackStart` so cached MV bytes avoid redundant network lookups and repeated prefetches; disambiguated thumbnail carousel keys with timeline window indices to prevent duplicate-key crashes on consecutive identical songs and switched carousel inputs to reactive queue/shuffle flows.
+  - Polished landscape head-unit/tablet layout and visual contrast: added balanced left padding, hugged the rounded frame to the actual video/cover aspect ratio instead of filling oversized black or grey bars, added a Fit/Fill video toggle beside a larger 44dp high-contrast overlay toggle, fixed light-theme Cast icon contrast and `hidePlayerThumbnail`/Android TV guards, and added a palette-gradient fallback for `PlayerBackgroundStyle.BLUR` on Android 11 and below (API < 31); version code 344, no database schema change.
+
 ## 13.8.17
 
 ### 中文

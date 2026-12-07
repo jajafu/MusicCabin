@@ -59,6 +59,7 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -185,6 +186,7 @@ import com.metrolist.music.extensions.findNextMediaItemById
 import com.metrolist.music.extensions.mediaItems
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.setOffloadEnabled
+import com.metrolist.music.extensions.setVideoTrackEnabled
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.extensions.toPersistQueue
@@ -274,6 +276,18 @@ private const val INSTANT_SILENCE_SKIP_STEP_MS = 15_000L
 private const val INSTANT_SILENCE_SKIP_SETTLE_MS = 350L
 private const val VIDEO_CACHE_KEY_SUFFIX = "#video"
 private const val VIDEO_RESOLUTION_FAILURE_TTL_MS = 30_000L
+
+internal fun resolveVideoCacheHitLength(
+    position: Long,
+    requestedLength: Long,
+    cachedContentLength: Long,
+): Long? {
+    if (position < 0L) return null
+    if (requestedLength > 0L) return requestedLength
+    if (requestedLength == 0L) return null
+    if (cachedContentLength == C.LENGTH_UNSET.toLong() || position >= cachedContentLength) return null
+    return cachedContentLength - position
+}
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -542,6 +556,9 @@ class MusicService :
     private var cachedHideVideoSongs = false
     @Volatile
     private var cachedMusicVideoPlayback = false
+    // True only while an expanded, foreground UI surface is actively rendering video frames.
+    @Volatile
+    private var videoRenderActive = false
     @Volatile
     private var cachedAudioOffload = false
     @Volatile
@@ -1548,6 +1565,7 @@ class MusicService :
         val offload = effectivePrefs?.get(AudioOffload) ?: false
         val crossfade = effectivePrefs?.get(CrossfadeEnabledKey) ?: false
         player.setOffloadEnabled(if (crossfade || vocalReductionEnabled) false else offload)
+        player.setVideoTrackEnabled(videoRenderActive && cachedMusicVideoPlayback && !isAndroidTv(this))
         player.skipSilenceEnabled = skipSilence
         player.addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
 
@@ -2041,11 +2059,19 @@ class MusicService :
         mediaId: String,
         dataSourceFactory: DataSource.Factory,
     ) {
-        val contentLength = database.format(mediaId).first()?.contentLength
+        val isVideo = isVideoMediaId(mediaId) && mediaId !in videoAudioFallbackMediaIds
+        val cacheKey = if (isVideo) "$mediaId$VIDEO_CACHE_KEY_SUFFIX" else mediaId
+        val contentLength =
+            if (isVideo) {
+                ContentMetadata.getContentLength(playerCache.getContentMetadata(cacheKey))
+                    .takeIf { it != C.LENGTH_UNSET.toLong() && it > 0L }
+            } else {
+                database.format(mediaId).first()?.contentLength
+            }
         val prefetchLength = contentLength?.coerceAtMost(NEXT_TRACK_PREFETCH_LENGTH) ?: NEXT_TRACK_PREFETCH_LENGTH
         if (prefetchLength <= 0L ||
-            downloadCache.isCached(mediaId, 0, prefetchLength) ||
-            playerCache.isCached(mediaId, 0, prefetchLength)
+            (!isVideo && downloadCache.isCached(mediaId, 0, prefetchLength)) ||
+            playerCache.isCached(cacheKey, 0, prefetchLength)
         ) {
             return
         }
@@ -4497,6 +4523,18 @@ class MusicService :
     private suspend fun hideVideoSongsForQueue(): Boolean =
         dataStore.shouldHideVideoSongsInApp()
 
+    fun setVideoRenderActive(active: Boolean) {
+        if (videoRenderActive == active) return
+        videoRenderActive = active
+        applyVideoTrackSelection()
+    }
+
+    private fun applyVideoTrackSelection() {
+        val enableVideo = videoRenderActive && cachedMusicVideoPlayback && !isAndroidTv(this)
+        runCatching { player }.getOrNull()?.setVideoTrackEnabled(enableVideo)
+        secondaryPlayer?.setVideoTrackEnabled(enableVideo)
+    }
+
     /** Routes audio focus and offload according to whether the current item renders video. */
     private fun applyPlaybackAudioRouting() {
         val currentPlayer = try {
@@ -4513,6 +4551,7 @@ class MusicService :
             false,
         )
         currentPlayer.setOffloadEnabled(if (isVideo) false else cachedAudioOffload)
+        applyVideoTrackSelection()
     }
 
     /** Keeps the resolver's video-id set in sync with the player timeline. */
@@ -4569,10 +4608,28 @@ class MusicService :
                 (dataSpec.key ?: error("No media id")).substringBefore(VIDEO_CACHE_KEY_SUFFIX)
 
             if (isVideoMediaId(mediaId) && mediaId !in videoAudioFallbackMediaIds) {
+                val videoCacheKey = "$mediaId$VIDEO_CACHE_KEY_SUFFIX"
+                if (cachedEnableSongCache && cachedMaxSongCacheSize != 0) {
+                    val cachedVideoLength =
+                        ContentMetadata.getContentLength(playerCache.getContentMetadata(videoCacheKey))
+                    val requiredVideoLength =
+                        resolveVideoCacheHitLength(
+                            position = dataSpec.position,
+                            requestedLength = dataSpec.length,
+                            cachedContentLength = cachedVideoLength,
+                        )
+                    if (requiredVideoLength != null &&
+                        playerCache.isCached(videoCacheKey, dataSpec.position, requiredVideoLength)
+                    ) {
+                        recoverSongDeduped(mediaId)
+                        return@Factory dataSpec.buildUpon().setKey(videoCacheKey).build()
+                    }
+                }
+
                 videoUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let { cached ->
                     recoverSongDeduped(mediaId)
                     return@Factory dataSpec
-                        .buildUpon().setKey("$mediaId$VIDEO_CACHE_KEY_SUFFIX").build()
+                        .buildUpon().setKey(videoCacheKey).build()
                         .withUri(cached.first.toUri())
                         .subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
                 }
