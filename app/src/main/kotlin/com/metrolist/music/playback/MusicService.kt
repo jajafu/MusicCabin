@@ -1909,6 +1909,9 @@ class MusicService :
                 if (updatedSong != song.song) {
                     update(updatedSong)
                 }
+                if (mediaMetadata != null) {
+                    syncLocalizedMetadata(updatedSong, mediaMetadata)
+                }
             }
         }
 

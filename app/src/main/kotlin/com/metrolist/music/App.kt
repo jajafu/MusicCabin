@@ -24,7 +24,6 @@ import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.ArtistConjunctions
-import com.metrolist.innertube.models.YouTubeLocale
 import com.metrolist.kugou.KuGou
 import com.metrolist.lastfm.LastFM
 import com.metrolist.music.BuildConfig
@@ -34,6 +33,7 @@ import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.extensions.toInetSocketAddress
 import com.metrolist.music.utils.CrashHandler
 import com.metrolist.music.utils.ArtistNameAliases
+import com.metrolist.music.utils.YouTubeLocaleResolver
 import com.metrolist.music.utils.YouTubeThumbnailFallbackInterceptor
 import com.metrolist.music.utils.finishPendingRestore
 import com.metrolist.music.utils.YTPlayerUtils
@@ -57,7 +57,6 @@ import java.io.IOException
 import java.net.Authenticator
 import java.net.PasswordAuthentication
 import java.net.Proxy
-import java.util.Locale
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -74,6 +73,14 @@ class App :
         // Install crash handler first
         CrashHandler.install(this)
         ArtistNameAliases.initialize(this)
+        val initialLocale =
+            YouTubeLocaleResolver.resolve(
+                contentCountry = null,
+                contentLanguage = null,
+                appLanguage = null,
+            )
+        YouTube.locale = initialLocale
+        KuGou.useTraditionalChinese = YouTubeLocaleResolver.useTraditionalChinese(initialLocale.hl)
 
         if (!isMainProcess()) return
 
@@ -146,8 +153,6 @@ class App :
     private suspend fun initializeSettings() {
         val settings = dataStore.data.first()
         cachedCoilCacheSize = settings[MaxImageCacheSizeKey] ?: DEFAULT_IMAGE_CACHE_SIZE_MB
-        val locale = Locale.getDefault()
-        val languageTag = locale.language
 
         ArtistConjunctions.conjunctions = listOf(
             R.string.and,
@@ -155,22 +160,14 @@ class App :
             runCatching { getString(id) }.getOrNull()
         }
 
-        YouTube.locale =
-            YouTubeLocale(
-                gl =
-                    settings[ContentCountryKey]?.takeIf { it != SYSTEM_DEFAULT }
-                        ?: locale.country.takeIf { it in CountryCodeToName }
-                        ?: "US",
-                hl =
-                    settings[ContentLanguageKey]?.takeIf { it != SYSTEM_DEFAULT }
-                        ?: locale.language.takeIf { it in LanguageCodeToName }
-                        ?: languageTag.takeIf { it in LanguageCodeToName }
-                        ?: "en",
+        val resolvedLocale =
+            YouTubeLocaleResolver.resolve(
+                contentCountry = settings[ContentCountryKey],
+                contentLanguage = settings[ContentLanguageKey],
+                appLanguage = settings[AppLanguageKey],
             )
-
-        if (languageTag == "zh-TW") {
-            KuGou.useTraditionalChinese = true
-        }
+        YouTube.locale = resolvedLocale
+        KuGou.useTraditionalChinese = YouTubeLocaleResolver.useTraditionalChinese(resolvedLocale.hl)
 
         // Initialize LastFM with API keys from BuildConfig (GitHub Secrets)
         LastFM.initialize(
@@ -296,26 +293,14 @@ class App :
                 .map { Triple(it[ContentCountryKey], it[ContentLanguageKey], it[AppLanguageKey]) }
                 .distinctUntilChanged()
                 .collect { (contentCountry, contentLanguage, appLanguage) ->
-                    val systemLocale = Locale.getDefault()
-                    val effectiveAppLocale =
-                        appLanguage
-                            ?.takeUnless { it == SYSTEM_DEFAULT }
-                            ?.let { Locale.forLanguageTag(it) }
-                            ?: systemLocale
-
-                    YouTube.locale =
-                        YouTubeLocale(
-                            gl =
-                                contentCountry?.takeIf { it != SYSTEM_DEFAULT }
-                                    ?: effectiveAppLocale.country.takeIf { it in CountryCodeToName }
-                                    ?: systemLocale.country.takeIf { it in CountryCodeToName }
-                                    ?: "US",
-                            hl =
-                                contentLanguage?.takeIf { it != SYSTEM_DEFAULT }
-                                    ?: effectiveAppLocale.toLanguageTag().takeIf { it in LanguageCodeToName }
-                                    ?: effectiveAppLocale.language.takeIf { it in LanguageCodeToName }
-                                    ?: "en",
+                    val resolvedLocale =
+                        YouTubeLocaleResolver.resolve(
+                            contentCountry = contentCountry,
+                            contentLanguage = contentLanguage,
+                            appLanguage = appLanguage,
                         )
+                    YouTube.locale = resolvedLocale
+                    KuGou.useTraditionalChinese = YouTubeLocaleResolver.useTraditionalChinese(resolvedLocale.hl)
                 }
         }
     }

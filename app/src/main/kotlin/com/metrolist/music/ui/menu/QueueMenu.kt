@@ -80,6 +80,7 @@ import com.metrolist.music.ui.component.NewActionGrid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun QueueMenu(
@@ -550,9 +551,20 @@ fun QueueMenu(
                                 coroutineScope.launch(Dispatchers.IO) {
                                     YouTube.queue(listOf(mediaMetadata.id)).onSuccess {
                                         val newSong = it.firstOrNull()
-                                        if (newSong != null && librarySong != null) {
-                                            database.transaction {
-                                                update(librarySong!!, newSong.toMediaMetadata())
+                                        if (newSong != null) {
+                                            val updatedMetadata = newSong.toMediaMetadata()
+                                            if (librarySong != null) {
+                                                database.transaction {
+                                                    update(librarySong!!, updatedMetadata)
+                                                }
+                                            }
+                                            val refreshedSong = database.song(mediaMetadata.id).firstOrNull()
+                                            withContext(Dispatchers.Main) {
+                                                if (refreshedSong != null) {
+                                                    playerConnection.refreshSongMetadata(refreshedSong)
+                                                } else {
+                                                    playerConnection.refreshMediaMetadata(updatedMetadata)
+                                                }
                                             }
                                         }
                                     }

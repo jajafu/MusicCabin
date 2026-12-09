@@ -155,6 +155,19 @@ class InnerTube {
         }
     }
 
+    private fun buildAcceptLanguage(hl: String): String {
+        val cleanHl = hl.trim()
+        if (cleanHl.isEmpty() || cleanHl.equals("en", ignoreCase = true) || cleanHl.equals("en-US", ignoreCase = true)) {
+            return "en-US,en;q=0.9"
+        }
+        val baseLang = cleanHl.substringBefore('-')
+        return if (baseLang != cleanHl && baseLang.isNotEmpty()) {
+            "$cleanHl,$baseLang;q=0.9,en;q=0.8"
+        } else {
+            "$cleanHl,en;q=0.8"
+        }
+    }
+
     private fun HttpRequestBuilder.ytClient(
         client: YouTubeClient,
         setLogin: Boolean = false,
@@ -163,6 +176,8 @@ class InnerTube {
     ) {
         contentType(ContentType.Application.Json)
         headers {
+            remove("Accept-Language")
+            append("Accept-Language", buildAcceptLanguage(locale.hl))
             append("X-Goog-Api-Format-Version", "1")
             append("X-YouTube-Client-Name", client.clientId /* Not a typo. The Client-Name header does contain the client id. */)
             append("X-YouTube-Client-Version", client.clientVersion)

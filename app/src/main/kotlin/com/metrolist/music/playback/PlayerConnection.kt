@@ -30,6 +30,7 @@ import com.metrolist.music.extensions.getCurrentQueueIndex
 import com.metrolist.music.extensions.getQueueWindows
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.withUpdatedMetadata
+import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.MusicService.MusicBinder
 import com.metrolist.music.playback.queues.Queue
@@ -288,11 +289,14 @@ class PlayerConnection(
     }
 
     fun refreshSongMetadata(song: Song) {
+        refreshMediaMetadata(song.toMediaMetadata())
+    }
+
+    fun refreshMediaMetadata(updatedMetadata: MediaMetadata) {
         val player = getPlayerOrNull() ?: return
-        val updatedMetadata = song.toMediaMetadata()
         repeat(player.mediaItemCount) { index ->
             val mediaItem = player.getMediaItemAt(index)
-            if (mediaItem.mediaId == song.id) {
+            if (mediaItem.mediaId == updatedMetadata.id) {
                 player.replaceMediaItem(index, mediaItem.withUpdatedMetadata(updatedMetadata))
             }
         }

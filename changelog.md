@@ -4,6 +4,20 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.19
+
+### 中文
+
+- 修正「預設內容語言」為系統預設時，繁體／簡體中文裝置（Android 回報 `zh-Hant-TW`、`zh-Hant-HK`、`zh-Hans-CN` 等帶字體碼語系）因無法比對 `LanguageCodeToName` 而錯誤退回英文 `"en"`，導致 YouTube Music 歌名與歌手名稱顯示為英文譯名或羅馬拼音（例如 `Soft Hearted` / `Ricky Hsiao`）的問題：
+  - 新增 `YouTubeLocaleResolver` 統一處理啟動初始化與設定監聽的系統語系正規化（正確對應 `zh-TW`、`zh-HK`、`zh-CN` 與 `he`/`in` 等語系），並同步修正酷狗歌詞繁體開關（`KuGou.useTraditionalChinese`）與 InnerTube HTTP `Accept-Language` 標頭。
+  - 修正本地資料庫與同步流程（播放回復、插入歌曲、專輯更新、喜愛／收藏／歌單同步與手動「重新抓取」）：在保留使用者自訂歌手別名（`ArtistNameAliases`）與手動中文標題編輯的前提下，自動以最新的本地化 YouTube 歌手與歌名更新先前在 `"en"` 狀態下快取的英文／羅馬拼音名稱，且手動「重新抓取」會即時同步更新目前播放佇列顯示；版本 code 345，無資料庫 schema 變更。
+
+### English
+
+- Fixed Chinese-locale devices (`zh-Hant-TW`, `zh-Hant-HK`, `zh-Hans-CN`, etc.) falling back to `"en"` whenever Default content language was set to System default, which caused YouTube Music track titles and artist names to appear as English translations or romanizations (e.g., `Soft Hearted` / `Ricky Hsiao`) while Video Details showed Chinese:
+  - Added `YouTubeLocaleResolver` to normalize script-qualified Android locales (`zh-Hant-TW` → `zh-TW`, `zh-Hant-HK`/`zh-Hant-MO` → `zh-HK`, `zh-Hans-CN` → `zh-CN`, plus legacy ISO codes) consistently across startup and settings observation, fixed `KuGou.useTraditionalChinese`, and aligned the InnerTube `Accept-Language` HTTP header with `locale.hl`.
+  - Updated local Room metadata writes, library/liked/playlist sync, and manual Refetch so previously cached English/romanized YouTube artist names and stale Latin-fallback song titles refresh cleanly to localized names without overwriting user `ArtistNameAliases`, local artists, or manual localized title edits, and immediately reflect in the active player queue on Refetch; version code 345, no database schema change.
+
 ## 13.8.18
 
 ### 中文

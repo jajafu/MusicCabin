@@ -1235,27 +1235,31 @@ class SyncUtils @Inject constructor(
                                 }
 
                             database.withTransaction {
+                                val remoteMetadata = song.toMediaMetadata()
                                 if (dbSong == null) {
-                                    insert(song.toMediaMetadata()) {
+                                    insert(remoteMetadata) {
                                         it.copy(
                                             liked = reconciledLiked,
                                             likedDate = reconciledLikedDate,
                                             isVideo = isVideoSong,
                                         )
                                     }
-                                } else if (
-                                    dbSong.liked != reconciledLiked ||
-                                    dbSong.likedDate != reconciledLikedDate ||
-                                    dbSong.isVideo != isVideoSong
-                                ) {
-                                    update(
-                                        dbSong.copy(
-                                            liked = reconciledLiked,
-                                            likedDate = reconciledLikedDate,
-                                            likedOrder = if (reconciledLiked) dbSong.likedOrder else null,
-                                            isVideo = isVideoSong,
-                                        ),
-                                    )
+                                } else {
+                                    if (
+                                        dbSong.liked != reconciledLiked ||
+                                        dbSong.likedDate != reconciledLikedDate ||
+                                        dbSong.isVideo != isVideoSong
+                                    ) {
+                                        update(
+                                            dbSong.copy(
+                                                liked = reconciledLiked,
+                                                likedDate = reconciledLikedDate,
+                                                likedOrder = if (reconciledLiked) dbSong.likedOrder else null,
+                                                isVideo = isVideoSong,
+                                            ),
+                                        )
+                                    }
+                                    syncLocalizedMetadata(dbSong, remoteMetadata)
                                 }
                             }
                             delay(DB_OPERATION_DELAY_MS)
@@ -1310,10 +1314,14 @@ class SyncUtils @Inject constructor(
                         try {
                             val dbSong = database.songEntity(song.id)
                             database.withTransaction {
+                                val remoteMetadata = song.toMediaMetadata()
                                 if (dbSong == null) {
-                                    insert(song.toMediaMetadata()) { it.toggleLibrary(syncToYouTube = false) }
-                                } else if (dbSong.inLibrary == null) {
-                                    update(dbSong.toggleLibrary(syncToYouTube = false))
+                                    insert(remoteMetadata) { it.toggleLibrary(syncToYouTube = false) }
+                                } else {
+                                    if (dbSong.inLibrary == null) {
+                                        update(dbSong.toggleLibrary(syncToYouTube = false))
+                                    }
+                                    syncLocalizedMetadata(dbSong, remoteMetadata)
                                 }
                             }
                             delay(DB_OPERATION_DELAY_MS)
@@ -2109,7 +2117,14 @@ class SyncUtils @Inject constructor(
                     val localIds = database.playlistSongIds(playlistId)
 
                     if (remoteIds == localIds) {
-                        Timber.d("syncPlaylist: Local and remote are in sync, no changes needed")
+                        Timber.d("syncPlaylist: Local and remote are in sync, refreshing localized metadata only")
+                        database.withTransaction {
+                            songs.forEach { song ->
+                                database.songEntityBlocking(song.id)?.let { existingSong ->
+                                    database.syncLocalizedMetadata(existingSong, song)
+                                }
+                            }
+                        }
                         return@onSuccess
                     }
 
@@ -2124,8 +2139,11 @@ class SyncUtils @Inject constructor(
                     database.withTransaction {
                         database.clearPlaylist(playlistId)
                         songs.forEach { song ->
-                            if (database.getSongByIdBlocking(song.id) == null) {
+                            val existingSong = database.songEntityBlocking(song.id)
+                            if (existingSong == null) {
                                 database.insert(song)
+                            } else {
+                                database.syncLocalizedMetadata(existingSong, song)
                             }
                         }
 

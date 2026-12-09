@@ -1075,8 +1075,17 @@ fun SongMenu(
                                         YouTube.queue(listOf(song.id)).onSuccess {
                                             val newSong = it.firstOrNull()
                                             if (newSong != null) {
+                                                val updatedMetadata = newSong.toMediaMetadata()
                                                 database.transaction {
-                                                    update(song, newSong.toMediaMetadata())
+                                                    update(song, updatedMetadata)
+                                                }
+                                                val refreshedSong = database.song(song.id).first()
+                                                withContext(Dispatchers.Main) {
+                                                    if (refreshedSong != null) {
+                                                        playerConnection.refreshSongMetadata(refreshedSong)
+                                                    } else {
+                                                        playerConnection.refreshMediaMetadata(updatedMetadata)
+                                                    }
                                                 }
                                             }
                                         }

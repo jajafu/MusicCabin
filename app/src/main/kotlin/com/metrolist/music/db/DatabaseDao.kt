@@ -17,6 +17,7 @@ import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
 import androidx.sqlite.db.SupportSQLiteQuery
+import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.pages.AlbumPage
@@ -58,6 +59,7 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.utils.ArtistNameAliases
+import com.metrolist.music.utils.YouTubeLocaleResolver
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -82,6 +84,12 @@ import java.util.Locale
 interface DatabaseDao : AndroidAutoDao {
     @Query("SELECT * FROM song WHERE id = :songId LIMIT 1")
     suspend fun songEntity(songId: String): SongEntity?
+
+    @Query("SELECT * FROM song WHERE id = :songId LIMIT 1")
+    fun songEntityBlocking(songId: String): SongEntity?
+
+    @Query("UPDATE artist SET name = :name WHERE id = :artistId AND isLocal = 0 AND name != :name")
+    fun updateRemoteArtistName(artistId: String, name: String)
 
     @Query("SELECT * FROM song WHERE liked ORDER BY title")
     suspend fun likedSongEntitiesByNameAsc(): List<SongEntity>
@@ -1882,21 +1890,70 @@ interface DatabaseDao : AndroidAutoDao {
     fun insert(setVideoIdEntity: SetVideoIdEntity)
 
     @Transaction
+    fun upsertRemoteArtist(
+        artistId: String,
+        rawName: String,
+        channelId: String? = null,
+    ) {
+        val resolvedName = ArtistNameAliases.resolve(artistId, rawName)
+        if (resolvedName.isBlank()) return
+        insert(
+            ArtistEntity(
+                id = artistId,
+                name = resolvedName,
+                channelId = channelId,
+            ),
+        )
+        if (artistId.startsWith("UC") || artistId.startsWith("FEmusic_library_privately_owned_artist")) {
+            updateRemoteArtistName(artistId, resolvedName)
+        }
+    }
+
+    @Transaction
+    fun syncLocalizedMetadata(
+        existingSong: SongEntity,
+        mediaMetadata: MediaMetadata,
+        hl: String = YouTube.locale.hl,
+    ) {
+        if (!existingSong.isLocal &&
+            YouTubeLocaleResolver.shouldReplaceStaleLocalizedTitle(
+                existingTitle = existingSong.title,
+                remoteTitle = mediaMetadata.title,
+                hl = hl,
+            )
+        ) {
+            updateSongTitle(existingSong.id, mediaMetadata.title)
+        }
+        mediaMetadata.artists.forEach { artist ->
+            val artistId = artist.id ?: return@forEach
+            if (artistId.startsWith("UC") || artistId.startsWith("FEmusic_library_privately_owned_artist")) {
+                val resolvedName = ArtistNameAliases.resolve(artistId, artist.name)
+                if (resolvedName.isNotBlank()) {
+                    updateRemoteArtistName(artistId, resolvedName)
+                }
+            }
+        }
+    }
+
+    @Transaction
     fun insert(
         mediaMetadata: MediaMetadata,
         block: (SongEntity) -> SongEntity = { it },
     ) {
-        if (insert(mediaMetadata.toSongEntity().let(block)) == -1L) return
+        if (insert(mediaMetadata.toSongEntity().let(block)) == -1L) {
+            songEntityBlocking(mediaMetadata.id)?.let { existingSong ->
+                syncLocalizedMetadata(existingSong, mediaMetadata)
+            }
+            return
+        }
 
         mediaMetadata.artists.forEachIndexed { index, artist ->
             val artistId = artist.id ?: artistByName(artist.name)?.id ?: ArtistEntity.generateArtistId()
 
-            insert(
-                ArtistEntity(
-                    id = artistId,
-                    name = ArtistNameAliases.resolve(artist.id, artist.name),
-                    channelId = artist.id,
-                )
+            upsertRemoteArtist(
+                artistId = artistId,
+                rawName = artist.name,
+                channelId = artist.id,
             )
 
             insert(
@@ -1948,16 +2005,19 @@ interface DatabaseDao : AndroidAutoDao {
             }.forEach(::upsert)
         albumPage.album.artists
             ?.map { artist ->
-                ArtistEntity(
-                    id = artist.id ?: artistByName(artist.name)?.id
-                    ?: ArtistEntity.generateArtistId(),
-                    name = artist.name,
+                val artistId =
+                    artist.id ?: artistByName(artist.name)?.id
+                        ?: ArtistEntity.generateArtistId()
+                upsertRemoteArtist(
+                    artistId = artistId,
+                    rawName = artist.name,
+                    channelId = artist.id,
                 )
-            }?.onEach(::insert)
-            ?.mapIndexed { index, artist ->
+                artistId
+            }?.mapIndexed { index, artistId ->
                 AlbumArtistMap(
                     albumId = albumPage.album.browseId,
-                    artistId = artist.id,
+                    artistId = artistId,
                     order = index,
                 )
             }?.forEach(::insert)
@@ -1970,9 +2030,20 @@ interface DatabaseDao : AndroidAutoDao {
         overwriteTitle: Boolean = true,
         overwriteArtists: Boolean = true,
     ) {
+        val nextTitle =
+            when {
+                overwriteTitle -> mediaMetadata.title
+                !song.song.isLocal &&
+                    YouTubeLocaleResolver.shouldReplaceStaleLocalizedTitle(
+                        existingTitle = song.song.title,
+                        remoteTitle = mediaMetadata.title,
+                        hl = YouTube.locale.hl,
+                    ) -> mediaMetadata.title
+                else -> song.song.title
+            }
         update(
             song.song.copy(
-                title = if (overwriteTitle) mediaMetadata.title else song.song.title,
+                title = nextTitle,
                 duration = mediaMetadata.duration,
                 thumbnailUrl = mediaMetadata.thumbnailUrl,
                 albumId = mediaMetadata.album?.id,
@@ -1981,17 +2052,27 @@ interface DatabaseDao : AndroidAutoDao {
                 libraryRemoveToken = mediaMetadata.libraryRemoveToken
             ),
         )
-        if (!overwriteArtists || mediaMetadata.artists.isEmpty()) return
+        if (mediaMetadata.artists.isEmpty()) return
+        if (!overwriteArtists) {
+            mediaMetadata.artists.forEach { artist ->
+                val artistId = artist.id ?: return@forEach
+                if (artistId.startsWith("UC") || artistId.startsWith("FEmusic_library_privately_owned_artist")) {
+                    val resolvedName = ArtistNameAliases.resolve(artistId, artist.name)
+                    if (resolvedName.isNotBlank()) {
+                        updateRemoteArtistName(artistId, resolvedName)
+                    }
+                }
+            }
+            return
+        }
         songArtistMap(song.id).forEach(::delete)
         mediaMetadata.artists.forEachIndexed { index, artist ->
             val artistId = artist.id ?: artistByName(artist.name)?.id ?: ArtistEntity.generateArtistId()
 
-            insert(
-                ArtistEntity(
-                    id = artistId,
-                    name = artist.name,
-                    channelId = artist.id,
-                ),
+            upsertRemoteArtist(
+                artistId = artistId,
+                rawName = artist.name,
+                channelId = artist.id,
             )
             insert(
                 SongArtistMap(
@@ -2079,16 +2160,19 @@ interface DatabaseDao : AndroidAutoDao {
             albumArtistMaps(album.id).forEach(::delete)
             artists
                 .map { artist ->
-                    ArtistEntity(
-                        id = artist.id ?: artistByName(artist.name)?.id
-                        ?: ArtistEntity.generateArtistId(),
-                        name = artist.name,
+                    val artistId =
+                        artist.id ?: artistByName(artist.name)?.id
+                            ?: ArtistEntity.generateArtistId()
+                    upsertRemoteArtist(
+                        artistId = artistId,
+                        rawName = artist.name,
+                        channelId = artist.id,
                     )
-                }.onEach(::insert)
-                .mapIndexed { index, artist ->
+                    artistId
+                }.mapIndexed { index, artistId ->
                     AlbumArtistMap(
                         albumId = albumPage.album.browseId,
-                        artistId = artist.id,
+                        artistId = artistId,
                         order = index,
                     )
                 }.forEach(::insert)
