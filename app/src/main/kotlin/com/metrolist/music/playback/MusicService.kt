@@ -75,6 +75,10 @@ import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.mkv.MatroskaExtractor
@@ -138,6 +142,8 @@ import com.metrolist.music.constants.EnableLastFMScrobblingKey
 import com.metrolist.music.constants.EnableSongCacheKey
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.MusicVideoPlaybackKey
+import com.metrolist.music.constants.MusicVideoQuality
+import com.metrolist.music.constants.MusicVideoQualityKey
 import com.metrolist.music.constants.HistoryDuration
 import com.metrolist.music.constants.LastFMUseNowPlaying
 import com.metrolist.music.constants.MediaSessionConstants
@@ -276,6 +282,7 @@ private const val INSTANT_SILENCE_SKIP_STEP_MS = 15_000L
 private const val INSTANT_SILENCE_SKIP_SETTLE_MS = 350L
 private const val VIDEO_CACHE_KEY_SUFFIX = "#video"
 private const val VIDEO_RESOLUTION_FAILURE_TTL_MS = 30_000L
+private const val AUDIO_RESOLVE_LOCK_WAIT_MS = 3_000L
 
 internal fun resolveVideoCacheHitLength(
     position: Long,
@@ -556,9 +563,11 @@ class MusicService :
     private var cachedHideVideoSongs = false
     @Volatile
     private var cachedMusicVideoPlayback = false
-    // True only while an expanded, foreground UI surface is actively rendering video frames.
     @Volatile
-    private var videoRenderActive = false
+    private var cachedMusicVideoQuality: MusicVideoQuality = MusicVideoQuality.P480
+    // Active foreground UI surfaces rendering video frames (e.g. Thumbnail vs. MvKtvScreen).
+    private val videoRenderTokens = VideoRenderTokenRegistry()
+    val currentVideoQualityLabel = MutableStateFlow<String?>(null)
     @Volatile
     private var cachedAudioOffload = false
     @Volatile
@@ -581,14 +590,44 @@ class MusicService :
         }
     )
 
-    // Separate cache for muxed music-video streams so an audio URL can never be reused for a
-    // video item (and vice versa). Same shape and eviction policy as songUrlCache.
+    private data class CachedVideoStream(
+        val url: String,
+        val expiresAtMs: Long,
+        val qualityLabel: String?,
+    )
+
+    // Separate cache for adaptive video-only streams keyed by "$mediaId:${quality.name}".
     private val videoUrlCache = Collections.synchronizedMap(
-        object : LinkedHashMap<String, Pair<String, Long>>(0, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, Long>>): Boolean {
+        object : LinkedHashMap<String, CachedVideoStream>(0, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedVideoStream>): Boolean {
                 return size > 100
             }
         }
+    )
+
+    // Per-mediaId reference-counted locks coordinating parallel audioSource + videoSource opens
+    // inside MergingMediaSource so both share a single YouTube /player resolution without hash
+    // collisions across different songs or unbounded map growth.
+    private val streamResolveLocks = KeyedLockPool()
+
+    // Tracks the single mediaId currently eligible to attach an adaptive video track so queued
+    // next items stay audio-only during ExoPlayer prefetch and only upgrade when they become active.
+    @Volatile
+    private var activeVideoTargetMediaId: String? = null
+
+    // Scopes MusicVideoAwareMediaSource rebuilds strictly to explicit MV state transitions
+    // (foreground attach, audio fallback, mode/quality change) so unrelated metadata updates
+    // such as PlayerConnection.refreshMediaMetadata never trigger a source teardown.
+    @Volatile
+    private var pendingVideoRebuildMediaId: String? = null
+
+    // Records the video attachment state last built by createMediaSource() per mediaId on the
+    // primary player so foreground transitions know whether the current item needs a source rebuild.
+    private val builtMediaSourceState = Collections.synchronizedMap(
+        object : LinkedHashMap<String, AttachedVideoState>(0, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AttachedVideoState>): Boolean =
+                size > 200
+        },
     )
 
     // A failed video resolution must not be retried for every cache chunk. The entry expires
@@ -598,6 +637,10 @@ class MusicService :
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>): Boolean = size > 100
         },
     )
+
+    // Allows one fresh video URL retry on transient HTTP errors (e.g. expired 403 URL) before
+    // falling back to audio-only for the remainder of the prepared item.
+    private val videoUrlRetryAttemptedMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     // A rejected video URL (403/410) is not useful to retry for this prepared item; use audio
     // instead until the item transitions or the player is explicitly re-prepared.
@@ -937,7 +980,7 @@ class MusicService :
                     Timber.tag(TAG).i("RELOADING STREAM: $mediaId at position ${currentPosition}ms")
 
                     songUrlCache.remove(mediaId)
-                    videoUrlCache.remove(mediaId)
+                    clearVideoUrlCacheForMedia(mediaId)
 
                     // CRITICAL: Clear caches synchronously to prevent format parsing errors
                     runBlocking(Dispatchers.IO) {
@@ -1125,6 +1168,7 @@ class MusicService :
                     Timber.tag(TAG).e(e, "Failed to swap player in MediaSession")
                 }
 
+                activeVideoTargetMediaId = mediaItems.getOrNull(currentIndex)?.mediaId
                 newPlayer.setMediaItems(mediaItems, currentIndex, currentPosition)
                 newPlayer.repeatMode = repeatMode
                 newPlayer.shuffleModeEnabled = shuffleModeEnabled
@@ -1328,10 +1372,32 @@ class MusicService :
                     val previous = cachedMusicVideoPlayback
                     cachedMusicVideoPlayback = enabled
                     if (previous != enabled) {
+                        if (!enabled) currentVideoQualityLabel.value = null
                         applyPlaybackAudioRouting()
                         // A song already playing keeps its audio-only stream until re-prepared,
                         // so reload the current item when the mode changes for it.
                         if (playerInitialized.value) reloadCurrentMediaItemForVideoMode()
+                    }
+                }
+        }
+        scope.launch {
+            dataStore.data
+                .map { prefs ->
+                    runCatching {
+                        prefs[MusicVideoQualityKey]?.let(MusicVideoQuality::valueOf)
+                    }.getOrNull() ?: MusicVideoQuality.P480
+                }.distinctUntilChanged()
+                .collect { quality ->
+                    val previous = cachedMusicVideoQuality
+                    cachedMusicVideoQuality = quality
+                    if (previous != quality) {
+                        videoUrlCache.clear()
+                        videoResolutionFailureCache.clear()
+                        videoUrlRetryAttemptedMediaIds.clear()
+                        videoAudioFallbackMediaIds.clear()
+                        if (playerInitialized.value && cachedMusicVideoPlayback) {
+                            reloadCurrentMediaItemForVideoMode()
+                        }
                     }
                 }
         }
@@ -1489,7 +1555,10 @@ class MusicService :
         }
     }
 
-    private fun createExoPlayer(prefs: Preferences? = null): ExoPlayer {
+    private fun createExoPlayer(
+        prefs: Preferences? = null,
+        isSecondary: Boolean = false,
+    ): ExoPlayer {
         val effectivePrefs = prefs ?: startupPrefs
         val normalizationProcessor = VolumeNormalizationAudioProcessor().also {
             it.enabled = cachedNormalizationEnabled
@@ -1520,10 +1589,19 @@ class MusicService :
         val useAudioTrackPlaybackParams =
             effectivePrefs?.get(AudioTrackPlaybackParamsKey) ?: true
 
+        var mediaSourcePlayer: ExoPlayer? = null
+        val allowVideoForPlayer: () -> Boolean = {
+            if (isSecondary) {
+                ::player.isInitialized && mediaSourcePlayer != null && mediaSourcePlayer === this@MusicService.player
+            } else {
+                !::player.isInitialized || mediaSourcePlayer == null || mediaSourcePlayer === this@MusicService.player
+            }
+        }
+
         val player =
             ExoPlayer
                 .Builder(this)
-                .setMediaSourceFactory(createMediaSourceFactory())
+                .setMediaSourceFactory(createMediaSourceFactory(allowVideoProvider = allowVideoForPlayer))
                 .setRenderersFactory(
                     createRenderersFactory(
                         normalizationProcessor,
@@ -1555,6 +1633,7 @@ class MusicService :
                 .setSeekForwardIncrementMs(5000)
                 .setDeviceVolumeControlEnabled(true)
                 .build()
+        mediaSourcePlayer = player
         vocalSourcePlayer = player
         silenceSourcePlayer = player
 
@@ -1565,7 +1644,7 @@ class MusicService :
         val offload = effectivePrefs?.get(AudioOffload) ?: false
         val crossfade = effectivePrefs?.get(CrossfadeEnabledKey) ?: false
         player.setOffloadEnabled(if (crossfade || vocalReductionEnabled) false else offload)
-        player.setVideoTrackEnabled(videoRenderActive && cachedMusicVideoPlayback && !isAndroidTv(this))
+        player.setVideoTrackEnabled(videoRenderTokens.isActive() && cachedMusicVideoPlayback && !isAndroidTv(this))
         player.skipSilenceEnabled = skipSilence
         player.addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
 
@@ -2062,19 +2141,13 @@ class MusicService :
         mediaId: String,
         dataSourceFactory: DataSource.Factory,
     ) {
-        val isVideo = isVideoMediaId(mediaId) && mediaId !in videoAudioFallbackMediaIds
-        val cacheKey = if (isVideo) "$mediaId$VIDEO_CACHE_KEY_SUFFIX" else mediaId
-        val contentLength =
-            if (isVideo) {
-                ContentMetadata.getContentLength(playerCache.getContentMetadata(cacheKey))
-                    .takeIf { it != C.LENGTH_UNSET.toLong() && it > 0L }
-            } else {
-                database.format(mediaId).first()?.contentLength
-            }
+        // Always prefetch only the audio stream so 480p–1080p MV video tracks never bloat
+        // playerCache or mobile data usage on upcoming tracks.
+        val contentLength = database.format(mediaId).first()?.contentLength
         val prefetchLength = contentLength?.coerceAtMost(NEXT_TRACK_PREFETCH_LENGTH) ?: NEXT_TRACK_PREFETCH_LENGTH
         if (prefetchLength <= 0L ||
-            (!isVideo && downloadCache.isCached(mediaId, 0, prefetchLength)) ||
-            playerCache.isCached(cacheKey, 0, prefetchLength)
+            downloadCache.isCached(mediaId, 0, prefetchLength) ||
+            playerCache.isCached(mediaId, 0, prefetchLength)
         ) {
             return
         }
@@ -2149,7 +2222,9 @@ class MusicService :
         }
         originalQueueSize = 0
         if (queue.preloadItem != null) {
-            player.setMediaItem(queue.preloadItem!!.toMediaItem())
+            val preloadMediaItem = queue.preloadItem!!.toMediaItem()
+            activeVideoTargetMediaId = preloadMediaItem.mediaId
+            player.setMediaItem(preloadMediaItem)
             player.prepare()
             player.playWhenReady = playWhenReady
         }
@@ -2184,15 +2259,16 @@ class MusicService :
                         ),
                     )
                 } else {
-                    player.setMediaItems(
-                        initialStatus.items,
-                        if (initialStatus.mediaItemIndex >
-                            0
-                        ) {
+                    val startIndex =
+                        if (initialStatus.mediaItemIndex > 0) {
                             initialStatus.mediaItemIndex
                         } else {
                             0
-                        },
+                        }
+                    activeVideoTargetMediaId = initialStatus.items.getOrNull(startIndex)?.mediaId
+                    player.setMediaItems(
+                        initialStatus.items,
+                        startIndex,
                         initialStatus.position,
                     )
                     player.prepare()
@@ -2504,6 +2580,7 @@ class MusicService :
         // If queue is empty or player is idle, play immediately instead
         if (player.mediaItemCount == 0 || player.playbackState == STATE_IDLE) {
             manualQueueTracker.reset()
+            activeVideoTargetMediaId = items.firstOrNull()?.mediaId
             player.setMediaItems(items)
             player.prepare()
             if (castConnectionHandler?.isCasting?.value != true) {
@@ -3165,7 +3242,11 @@ class MusicService :
         mediaItem: MediaItem?,
         reason: Int,
     ) {
-        lastTransitionedMediaId?.let(videoAudioFallbackMediaIds::remove)
+        val previousMediaId = lastTransitionedMediaId
+        previousMediaId?.let { prevId ->
+            videoAudioFallbackMediaIds.remove(prevId)
+            videoUrlRetryAttemptedMediaIds.remove(prevId)
+        }
         resetInstantSilenceSkipState()
         manualQueueTracker.onTransition(
             previousIndex = previousMediaItemIndex,
@@ -3183,6 +3264,25 @@ class MusicService :
             }
         }
         lastTransitionedMediaId = mediaItem?.mediaId
+        val nextId = mediaItem?.mediaId
+        activeVideoTargetMediaId = nextId
+        if (nextId != null &&
+            previousMediaId == nextId &&
+            previousMediaItemIndex != C.INDEX_UNSET &&
+            previousMediaItemIndex != player.currentMediaItemIndex
+        ) {
+            // A duplicate copy of the same mediaId in the queue was built audio-only when queued.
+            builtMediaSourceState.remove(nextId)
+        }
+        currentVideoQualityLabel.value =
+            if (mediaItem?.metadata?.isVideoSong == true && nextId != null) {
+                videoUrlCache[videoUrlCacheKey(nextId, cachedMusicVideoQuality)]?.qualityLabel
+            } else {
+                null
+            }
+        if (mediaItem?.metadata?.isVideoSong == true) {
+            ensureCurrentVideoSourceAttachedIfNeeded()
+        }
 
         previousEpisodeId?.let { episodeId ->
             if (previousEpisodePosition > 0) {
@@ -3718,6 +3818,25 @@ class MusicService :
             return
         }
 
+        val isVideoFallbackEligible =
+            mediaId != null &&
+                isVideoMediaId(mediaId) &&
+                mediaId !in videoAudioFallbackMediaIds &&
+                isVideoTrackError(error, VIDEO_CACHE_KEY_SUFFIX)
+        if (isVideoFallbackEligible) {
+            val isTransientHttpVideoError =
+                error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+                    error.cause !is VideoStreamUnavailableException
+            if (isTransientHttpVideoError && videoUrlRetryAttemptedMediaIds.add(mediaId)) {
+                Timber.tag(TAG).w("Transient MV video HTTP error (${error.errorCode}) for $mediaId; refreshing video URL once")
+                retryCurrentVideoUrlOnce(mediaId)
+                return
+            }
+            Timber.tag(TAG).w("MV video-track error (${error.errorCode}) for $mediaId; falling back to audio-only")
+            fallbackCurrentItemToAudioOnly(mediaId)
+            return
+        }
+
         if (mediaId != null) {
             performAggressiveCacheClear(mediaId)
         }
@@ -3811,8 +3930,9 @@ class MusicService :
         Timber.tag(TAG).d("Performing aggressive cache clear for $mediaId")
 
         songUrlCache.remove(mediaId)
-        videoUrlCache.remove(mediaId)
+        clearVideoUrlCacheForMedia(mediaId)
         videoResolutionFailureCache.remove(mediaId)
+        videoUrlRetryAttemptedMediaIds.remove(mediaId)
         videoAudioFallbackMediaIds.remove(mediaId)
 
         try {
@@ -4000,10 +4120,7 @@ class MusicService :
         incrementRetryCount(mediaId)
 
         songUrlCache.remove(mediaId)
-        videoUrlCache.remove(mediaId)
-        if (player.currentMediaItem?.mediaId == mediaId && player.currentMediaItem?.metadata?.isVideoSong == true) {
-            videoAudioFallbackMediaIds.add(mediaId)
-        }
+        clearVideoUrlCacheForMedia(mediaId)
         // Only WEB_REMIX uses the HEAD-unvalidated path. Do not poison its failure tracker when
         // a mobile music-video URL is rejected.
         if (currentStreamClient.value == "WEB_REMIX" && currentStreamClientForMediaId == mediaId) {
@@ -4519,6 +4636,45 @@ class MusicService :
         return item?.metadata?.isVideoSong == true
     }
 
+    /** True when the upcoming queue item is a video song. */
+    private fun isNextItemVideoSong(): Boolean {
+        val currentPlayer = try {
+            player
+        } catch (_: Exception) {
+            return false
+        }
+        val nextIndex =
+            if (currentPlayer.repeatMode == REPEAT_MODE_ONE) {
+                currentPlayer.currentMediaItemIndex
+            } else {
+                currentPlayer.nextMediaItemIndex
+            }
+        if (nextIndex == C.INDEX_UNSET) return false
+        return currentPlayer.getMediaItemAt(nextIndex).metadata?.isVideoSong == true
+    }
+
+    /**
+     * Skip dual-player crossfade when active foreground MV playback involves either the outgoing
+     * or incoming track, preventing UIS7862 dual-decoder contention and post-swap MV rebuffering.
+     */
+    private fun shouldSkipCrossfadeForActiveMusicVideo(): Boolean {
+        if (!cachedMusicVideoPlayback || isAndroidTv(this) || !videoRenderTokens.isActive()) return false
+        return isCurrentItemVideoSong() || isNextItemVideoSong()
+    }
+
+    private fun replaceMediaItemForVideoState(
+        targetPlayer: ExoPlayer,
+        index: Int,
+        item: MediaItem,
+    ) {
+        pendingVideoRebuildMediaId = item.mediaId
+        try {
+            targetPlayer.replaceMediaItem(index, item)
+        } finally {
+            pendingVideoRebuildMediaId = null
+        }
+    }
+
     /**
      * "Hide video songs" is a browsing preference; the explicit music-video opt-in wins for the
      * queue so videos can actually be reached and played.
@@ -4527,15 +4683,145 @@ class MusicService :
         dataStore.shouldHideVideoSongsInApp()
 
     fun setVideoRenderActive(active: Boolean) {
-        if (videoRenderActive == active) return
-        videoRenderActive = active
+        val wasActive = videoRenderTokens.isActive()
+        val nowActive = videoRenderTokens.setLegacyActive(active)
+        applyVideoTrackSelection()
+        if (!wasActive && nowActive) {
+            ensureCurrentVideoSourceAttachedIfNeeded()
+        }
+    }
+
+    fun acquireVideoRender(token: String) {
+        val wasActive = videoRenderTokens.isActive()
+        val nowActive = videoRenderTokens.acquire(token)
+        applyVideoTrackSelection()
+        if (!wasActive && nowActive) {
+            ensureCurrentVideoSourceAttachedIfNeeded()
+        }
+    }
+
+    fun releaseVideoRender(token: String) {
+        videoRenderTokens.release(token)
         applyVideoTrackSelection()
     }
 
+    private fun desiredVideoStateFor(
+        mediaItem: MediaItem,
+        allowVideo: Boolean,
+    ): AttachedVideoState {
+        if (!allowVideo || !cachedMusicVideoPlayback || isAndroidTv(this) || !videoRenderTokens.isActive()) {
+            return AttachedVideoState(attached = false)
+        }
+        val mediaId = mediaItem.mediaId
+        if (mediaId.isBlank()) return AttachedVideoState(attached = false)
+        // Only attach an adaptive video source to the single active track so queued future items
+        // remain audio-only during ExoPlayer prefetch and never spend data fetching next-track video.
+        if (mediaId != activeVideoTargetMediaId) return AttachedVideoState(attached = false)
+        val itemIsVideo = mediaItem.metadata?.isVideoSong == true || isVideoMediaId(mediaId)
+        if (!itemIsVideo) return AttachedVideoState(attached = false)
+        if (mediaItem.metadata?.isVideoSong == true) {
+            videoMediaIds.add(mediaId)
+        }
+        if (mediaId in videoAudioFallbackMediaIds) return AttachedVideoState(attached = false)
+        if ((videoResolutionFailureCache[mediaId] ?: 0L) > System.currentTimeMillis()) {
+            return AttachedVideoState(attached = false)
+        }
+        if (!isNetworkAvailable()) return AttachedVideoState(attached = false)
+        return AttachedVideoState(attached = true, qualityName = cachedMusicVideoQuality.name)
+    }
+
+    /**
+     * If the current MV item's [MediaSource] was created without video (for example while the
+     * app was in the background, collapsed, on Android Auto, offline, or queued as a future item)
+     * and a foreground video surface is now active online, rebuilds the current item so
+     * MergingMediaSource attaches cleanly.
+     */
+    private fun ensureCurrentVideoSourceAttachedIfNeeded() {
+        if (!playerInitialized.value || !cachedMusicVideoPlayback || isAndroidTv(this)) return
+        if (!videoRenderTokens.isActive()) return
+        val currentPlayer = runCatching { player }.getOrNull() ?: return
+        val item = currentPlayer.currentMediaItem ?: return
+        activeVideoTargetMediaId = item.mediaId
+        val desired = desiredVideoStateFor(item, allowVideo = true)
+        if (!desired.attached) return
+        if (builtMediaSourceState[item.mediaId] == desired) return
+        val index = currentPlayer.currentMediaItemIndex
+        if (index == C.INDEX_UNSET) return
+        val position = currentPlayer.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = currentPlayer.playWhenReady
+        Timber.tag(TAG).i("Upgrading current MV item ${item.mediaId} to MergingMediaSource (${desired.qualityName})")
+        replaceMediaItemForVideoState(currentPlayer, index, item)
+        currentPlayer.seekTo(index, position)
+        currentPlayer.prepare()
+        if (wasPlaying) currentPlayer.play()
+    }
+
     private fun applyVideoTrackSelection() {
-        val enableVideo = videoRenderActive && cachedMusicVideoPlayback && !isAndroidTv(this)
+        val enableVideo = videoRenderTokens.isActive() && cachedMusicVideoPlayback && !isAndroidTv(this)
         runCatching { player }.getOrNull()?.setVideoTrackEnabled(enableVideo)
-        secondaryPlayer?.setVideoTrackEnabled(enableVideo)
+        // Never spin up a second hardware video decoder on secondaryPlayer during crossfade.
+        secondaryPlayer?.setVideoTrackEnabled(false)
+    }
+
+    private fun videoUrlCacheKey(mediaId: String, quality: MusicVideoQuality): String =
+        "$mediaId:${quality.name}"
+
+    private fun clearVideoUrlCacheForMedia(mediaId: String) {
+        val prefix = "$mediaId:"
+        synchronized(videoUrlCache) {
+            val iter = videoUrlCache.keys.iterator()
+            while (iter.hasNext()) {
+                val key = iter.next()
+                if (key == mediaId || key.startsWith(prefix)) iter.remove()
+            }
+        }
+    }
+
+    private fun formatVideoQualityLabel(format: com.metrolist.innertube.models.response.PlayerResponse.StreamingData.Format): String? {
+        val minDim = minOf(format.width ?: 0, format.height ?: 0)
+        return when {
+            minDim > 0 -> "${minDim}p"
+            !format.qualityLabel.isNullOrBlank() -> format.qualityLabel
+            else -> null
+        }
+    }
+
+    private fun retryCurrentVideoUrlOnce(mediaId: String) {
+        incrementRetryCount(mediaId)
+        clearVideoUrlCacheForMedia(mediaId)
+        videoResolutionFailureCache.remove(mediaId)
+        runCatching { YTPlayerUtils.forceRefreshForVideo(mediaId) }
+        val currentPlayer = runCatching { player }.getOrNull() ?: return
+        val item = currentPlayer.currentMediaItem ?: return
+        if (item.mediaId != mediaId) return
+        val index = currentPlayer.currentMediaItemIndex
+        if (index == C.INDEX_UNSET) return
+        val position = currentPlayer.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = currentPlayer.playWhenReady
+        currentPlayer.seekTo(index, position)
+        currentPlayer.prepare()
+        if (wasPlaying) currentPlayer.play()
+    }
+
+    private fun fallbackCurrentItemToAudioOnly(mediaId: String) {
+        incrementRetryCount(mediaId)
+        clearVideoUrlCacheForMedia(mediaId)
+        videoAudioFallbackMediaIds.add(mediaId)
+        videoResolutionFailureCache[mediaId] = System.currentTimeMillis() + VIDEO_RESOLUTION_FAILURE_TTL_MS
+        currentVideoQualityLabel.value = null
+        val currentPlayer = runCatching { player }.getOrNull() ?: return
+        val item = currentPlayer.currentMediaItem ?: return
+        if (item.mediaId != mediaId) return
+        val index = currentPlayer.currentMediaItemIndex
+        if (index == C.INDEX_UNSET) return
+        val position = currentPlayer.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = currentPlayer.playWhenReady
+        // MusicVideoAwareMediaSource.canUpdateMediaItem returns false because videoAudioFallbackMediaIds
+        // now contains mediaId, forcing ExoPlayer to recreate an audio-only MediaSource.
+        replaceMediaItemForVideoState(currentPlayer, index, item)
+        currentPlayer.seekTo(index, position)
+        currentPlayer.prepare()
+        if (wasPlaying) currentPlayer.play()
     }
 
     /** Routes audio focus and offload according to whether the current item renders video. */
@@ -4593,85 +4879,174 @@ class MusicService :
         val index = currentPlayer.currentMediaItemIndex
         val wasPlaying = currentPlayer.playWhenReady
         songUrlCache.remove(mediaId)
-        videoUrlCache.remove(mediaId)
+        clearVideoUrlCacheForMedia(mediaId)
         videoResolutionFailureCache.remove(mediaId)
+        videoUrlRetryAttemptedMediaIds.remove(mediaId)
         videoAudioFallbackMediaIds.remove(mediaId)
+        activeVideoTargetMediaId = mediaId
+        currentVideoQualityLabel.value = null
         applyPlaybackAudioRouting()
+        // replaceMediaItemForVideoState forces ExoPlayer to invoke createMediaSource() fresh so
+        // switching MV on/off or changing resolution rebuilds the MergingMediaSource cleanly.
         currentPlayer.stop()
+        replaceMediaItemForVideoState(currentPlayer, index, item)
         currentPlayer.seekTo(index, position)
         currentPlayer.prepare()
         if (wasPlaying) currentPlayer.play()
     }
 
-    private fun createDataSourceFactory(): DataSource.Factory {
-        return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
-            // Video items are re-keyed so their bytes can never collide with the audio entry
-            // (including a downloaded audio file) of the same song in either cache.
-            val mediaId =
-                (dataSpec.key ?: error("No media id")).substringBefore(VIDEO_CACHE_KEY_SUFFIX)
+    private fun createOkHttpDataSourceFactory(): OkHttpDataSource.Factory =
+        OkHttpDataSource.Factory(
+            OkHttpClient
+                .Builder()
+                .proxy(YouTube.proxy)
+                .proxyAuthenticator { _, response ->
+                    YouTube.proxyAuth?.let { auth ->
+                        response.request
+                            .newBuilder()
+                            .header("Proxy-Authorization", auth)
+                            .build()
+                    } ?: response.request
+                }.build(),
+        )
 
-            if (isVideoMediaId(mediaId) && mediaId !in videoAudioFallbackMediaIds) {
-                val videoCacheKey = "$mediaId$VIDEO_CACHE_KEY_SUFFIX"
-                if (cachedEnableSongCache && cachedMaxSongCacheSize != 0) {
-                    val cachedVideoLength =
-                        ContentMetadata.getContentLength(playerCache.getContentMetadata(videoCacheKey))
-                    val requiredVideoLength =
-                        resolveVideoCacheHitLength(
-                            position = dataSpec.position,
-                            requestedLength = dataSpec.length,
-                            cachedContentLength = cachedVideoLength,
-                        )
-                    if (requiredVideoLength != null &&
-                        playerCache.isCached(videoCacheKey, dataSpec.position, requiredVideoLength)
-                    ) {
-                        recoverSongDeduped(mediaId)
-                        return@Factory dataSpec.buildUpon().setKey(videoCacheKey).build()
+    private fun cacheResolvedAudioPlayback(
+        mediaId: String,
+        playback: YTPlayerUtils.PlaybackData,
+    ): String {
+        val format = playback.format
+        var loudnessDb = playback.audioConfig?.loudnessDb
+        var perceptualLoudnessDb = playback.audioConfig?.perceptualLoudnessDb
+        if (loudnessDb == null || perceptualLoudnessDb == null) {
+            val existingFormat =
+                runCatching {
+                    runBlocking(Dispatchers.IO) { database.format(mediaId).first() }
+                }.getOrNull()
+            if (loudnessDb == null) loudnessDb = existingFormat?.loudnessDb
+            if (perceptualLoudnessDb == null) perceptualLoudnessDb = existingFormat?.perceptualLoudnessDb
+        }
+
+        Timber
+            .tag(TAG)
+            .d("Storing format for $mediaId with loudnessDb: $loudnessDb, perceptualLoudnessDb: $perceptualLoudnessDb")
+        if (loudnessDb == null && perceptualLoudnessDb == null) {
+            Timber.tag(TAG).w("No loudness data available from YouTube for video: $mediaId")
+        }
+
+        database.query {
+            upsert(
+                FormatEntity(
+                    id = mediaId,
+                    itag = format.itag,
+                    mimeType = format.mimeType.split(";")[0],
+                    codecs = format.mimeType.split("codecs=")[1].removeSurrounding("\""),
+                    bitrate = format.bitrate,
+                    sampleRate = format.audioSampleRate,
+                    contentLength = format.contentLength!!,
+                    loudnessDb = loudnessDb,
+                    perceptualLoudnessDb = perceptualLoudnessDb,
+                    playbackUrl = playback.playbackTracking?.videostatsPlaybackUrl?.baseUrl,
+                ),
+            )
+        }
+        recoverSongDeduped(mediaId, playback)
+
+        if (bypassCacheForQualityChange.remove(mediaId)) {
+            Timber.tag(TAG).d("Cleared bypass cache flag for $mediaId after fresh fetch")
+        }
+
+        val streamUrl = playback.streamUrl
+        currentStreamClient.value = playback.streamClient
+        currentStreamClientForMediaId = mediaId
+
+        val expiresAtMs = System.currentTimeMillis() + (playback.streamExpiresInSeconds * 1000L)
+        songUrlCache[mediaId] = streamUrl to expiresAtMs
+
+        playback.playbackTracking?.videostatsPlaybackUrl?.baseUrl?.let {
+            playbackUrlCache[cacheKey(mediaId)] = it
+        }
+        return streamUrl
+    }
+
+    /**
+     * Network-only resolving DataSource for adaptive MV video-only tracks.
+     * Deliberately bypasses playerCache/downloadCache so 480p–1080p video streams do not evict
+     * cached audio songs or wear out car head-unit eMMC storage.
+     */
+    private fun createVideoDataSourceFactory(): DataSource.Factory {
+        val upstreamFactory = DefaultDataSource.Factory(this, createOkHttpDataSourceFactory())
+        return ResolvingDataSource.Factory(upstreamFactory) { dataSpec ->
+            val rawKey = dataSpec.key ?: error("No media id")
+            val (mediaId, keyQualityName) = parseVideoCacheKey(rawKey, VIDEO_CACHE_KEY_SUFFIX)
+            val quality =
+                keyQualityName?.let { runCatching { MusicVideoQuality.valueOf(it) }.getOrNull() }
+                    ?: cachedMusicVideoQuality
+            val cacheKey = videoUrlCacheKey(mediaId, quality)
+
+            streamResolveLocks.withLock(mediaId) {
+                val now = System.currentTimeMillis()
+                videoUrlCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let { cached ->
+                    if (currentMediaMetadata.value?.id == mediaId || lastTransitionedMediaId == mediaId) {
+                        currentVideoQualityLabel.value = cached.qualityLabel
                     }
-                }
-
-                videoUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let { cached ->
-                    recoverSongDeduped(mediaId)
-                    return@Factory dataSpec
-                        .buildUpon().setKey(videoCacheKey).build()
-                        .withUri(cached.first.toUri())
+                    return@withLock dataSpec
+                        .withUri(cached.url.toUri())
                         .subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
                 }
 
-                videoResolutionFailureCache[mediaId]?.takeIf {
-                    it > System.currentTimeMillis()
-                } ?: run {
-                    if (!isNetworkAvailable()) {
-                        videoResolutionFailureCache[mediaId] =
-                            System.currentTimeMillis() + VIDEO_RESOLUTION_FAILURE_TTL_MS
-                        Timber.tag(TAG).d("Offline while resolving MV stream for $mediaId; using audio")
-                        return@run
-                    }
-                    Timber.tag(TAG).i("FETCHING MV STREAM: $mediaId")
-                    val videoPlaybackData =
-                        runBlocking(Dispatchers.IO) {
-                            YTPlayerUtils.playerResponseForVideoPlayback(mediaId)
-                        }.getOrNull()
-
-                    if (videoPlaybackData != null) {
-                        videoUrlCache[mediaId] =
-                            videoPlaybackData.streamUrl to
-                            (System.currentTimeMillis() + videoPlaybackData.streamExpiresInSeconds * 1000L)
-                        currentStreamClient.value = videoPlaybackData.streamClient
-                        currentStreamClientForMediaId = mediaId
-                        recoverSongDeduped(mediaId, videoPlaybackData)
-                        return@Factory dataSpec
-                            .buildUpon().setKey("$mediaId$VIDEO_CACHE_KEY_SUFFIX").build()
-                            .withUri(videoPlaybackData.streamUrl.toUri())
-                            .subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
-                    }
-
-                    videoResolutionFailureCache[mediaId] =
-                        System.currentTimeMillis() + VIDEO_RESOLUTION_FAILURE_TTL_MS
+                if (!isNetworkAvailable() ||
+                    mediaId in videoAudioFallbackMediaIds ||
+                    (videoResolutionFailureCache[mediaId] ?: 0L) > now
+                ) {
+                    throw VideoStreamUnavailableException("MV video stream unavailable for $mediaId")
                 }
 
-                // Offline, removed video or a rejected request: keep the song playable as audio.
-                Timber.tag(TAG).w("MV stream unavailable for $mediaId; falling back to audio")
+                val needAudioUrl = songUrlCache[mediaId]?.takeIf { it.second > now } == null
+                Timber.tag(TAG).i("FETCHING ADAPTIVE MV VIDEO: $mediaId | quality=${quality.label}")
+                val videoData =
+                    runBlocking(Dispatchers.IO) {
+                        val song = database.songEntity(mediaId)
+                        YTPlayerUtils.playerResponseForVideoStream(
+                            videoId = mediaId,
+                            targetQuality = quality,
+                            contentHints = ContentHints(
+                                isExplicit = song?.explicit,
+                                isUploaded = song?.isUploaded,
+                            ),
+                            audioQuality = if (needAudioUrl) audioQuality else null,
+                            connectivityManager = if (needAudioUrl) connectivityManager else null,
+                        )
+                    }.getOrNull()
+
+                if (videoData != null) {
+                    val qualityLabel = formatVideoQualityLabel(videoData.format)
+                    videoUrlCache[cacheKey] = CachedVideoStream(
+                        url = videoData.streamUrl,
+                        expiresAtMs = System.currentTimeMillis() + videoData.streamExpiresInSeconds * 1000L,
+                        qualityLabel = qualityLabel,
+                    )
+                    videoData.audioPlaybackData?.let { audioPlayback ->
+                        cacheResolvedAudioPlayback(mediaId, audioPlayback)
+                    }
+                    if (currentMediaMetadata.value?.id == mediaId || lastTransitionedMediaId == mediaId) {
+                        currentVideoQualityLabel.value = qualityLabel
+                    }
+                    return@withLock dataSpec
+                        .withUri(videoData.streamUrl.toUri())
+                        .subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                }
+
+                videoResolutionFailureCache[mediaId] =
+                    System.currentTimeMillis() + VIDEO_RESOLUTION_FAILURE_TTL_MS
+                throw VideoStreamUnavailableException("Failed to resolve adaptive MV video stream for $mediaId")
             }
+        }
+    }
+
+    private fun createDataSourceFactory(): DataSource.Factory {
+        return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
+            val mediaId =
+                (dataSpec.key ?: error("No media id")).substringBefore(VIDEO_CACHE_KEY_SUFFIX)
 
             val shouldBypassCache = bypassCacheForQualityChange.contains(mediaId)
 
@@ -4708,112 +5083,175 @@ class MusicService :
                 Timber.tag(TAG).i("BYPASSING CACHE for $mediaId due to quality change")
             }
 
-            Timber.tag(TAG).i("FETCHING STREAM: $mediaId | quality=$audioQuality")
-            val playbackData =
-                runBlocking(Dispatchers.IO) {
-                    val song = database.songEntity(mediaId)
-                    YTPlayerUtils.playerResponseForPlayback(
-                        mediaId,
-                        audioQuality = audioQuality,
-                        connectivityManager = connectivityManager,
-                        contentHints = ContentHints(
-                            isExplicit = song?.explicit,
-                            isUploaded = song?.isUploaded,
-                        ),
-                    )
-                }.getOrElse { throwable ->
-                    when (throwable) {
-                        is PlaybackException -> {
-                            throw throwable
-                        }
-
-                        is java.net.ConnectException, is java.net.UnknownHostException -> {
-                            throw PlaybackException(
-                                getString(R.string.error_no_internet),
-                                throwable,
-                                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                            )
-                        }
-
-                        is java.net.SocketTimeoutException -> {
-                            throw PlaybackException(
-                                getString(R.string.error_timeout),
-                                throwable,
-                                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-                            )
-                        }
-
-                        else -> {
-                            throw PlaybackException(
-                                getString(R.string.error_unknown),
-                                throwable,
-                                PlaybackException.ERROR_CODE_REMOTE_ERROR,
-                            )
-                        }
+            streamResolveLocks.withTryLock(mediaId, AUDIO_RESOLVE_LOCK_WAIT_MS) { acquired ->
+                if (!acquired) {
+                    Timber.tag(TAG).w("Timed out waiting ${AUDIO_RESOLVE_LOCK_WAIT_MS}ms for video resolve lock on $mediaId; resolving audio independently")
+                }
+                if (!shouldBypassCache) {
+                    songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
+                        recoverSongDeduped(mediaId)
+                        return@withTryLock dataSpec.withUri(it.first.toUri())
                     }
                 }
 
-            val nonNullPlayback =
-                requireNotNull(playbackData) {
-                    getString(R.string.error_unknown)
-                }
-            run {
-                val format = nonNullPlayback.format
-                val loudnessDb = nonNullPlayback.audioConfig?.loudnessDb
-                val perceptualLoudnessDb = nonNullPlayback.audioConfig?.perceptualLoudnessDb
+                val requestedVideoQuality =
+                    if (mediaId == activeVideoTargetMediaId &&
+                        videoRenderTokens.isActive() &&
+                        isVideoMediaId(mediaId) &&
+                        mediaId !in videoAudioFallbackMediaIds &&
+                        isNetworkAvailable()
+                    ) {
+                        cachedMusicVideoQuality
+                    } else {
+                        null
+                    }
 
-                Timber
-                    .tag(TAG)
-                    .d("Storing format for $mediaId with loudnessDb: $loudnessDb, perceptualLoudnessDb: $perceptualLoudnessDb")
-                if (loudnessDb == null && perceptualLoudnessDb == null) {
-                    Timber.tag(TAG).w("No loudness data available from YouTube for video: $mediaId")
-                }
+                Timber.tag(TAG).i(
+                    "FETCHING STREAM: $mediaId | quality=$audioQuality | video=${requestedVideoQuality?.label ?: "off"}",
+                )
+                val playbackData =
+                    runBlocking(Dispatchers.IO) {
+                        val song = database.songEntity(mediaId)
+                        YTPlayerUtils.playerResponseForPlayback(
+                            mediaId,
+                            audioQuality = audioQuality,
+                            connectivityManager = connectivityManager,
+                            contentHints = ContentHints(
+                                isExplicit = song?.explicit,
+                                isUploaded = song?.isUploaded,
+                            ),
+                            requestedVideoQuality = requestedVideoQuality,
+                        )
+                    }.getOrElse { throwable ->
+                        when (throwable) {
+                            is PlaybackException -> {
+                                throw throwable
+                            }
 
-                database.query {
-                    upsert(
-                        FormatEntity(
-                            id = mediaId,
-                            itag = format.itag,
-                            mimeType = format.mimeType.split(";")[0],
-                            codecs = format.mimeType.split("codecs=")[1].removeSurrounding("\""),
-                            bitrate = format.bitrate,
-                            sampleRate = format.audioSampleRate,
-                            contentLength = format.contentLength!!,
-                            loudnessDb = loudnessDb,
-                            perceptualLoudnessDb = perceptualLoudnessDb,
-                            playbackUrl = nonNullPlayback.playbackTracking?.videostatsPlaybackUrl?.baseUrl,
-                        ),
+                            is java.net.ConnectException, is java.net.UnknownHostException -> {
+                                throw PlaybackException(
+                                    getString(R.string.error_no_internet),
+                                    throwable,
+                                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                                )
+                            }
+
+                            is java.net.SocketTimeoutException -> {
+                                throw PlaybackException(
+                                    getString(R.string.error_timeout),
+                                    throwable,
+                                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                                )
+                            }
+
+                            else -> {
+                                throw PlaybackException(
+                                    getString(R.string.error_unknown),
+                                    throwable,
+                                    PlaybackException.ERROR_CODE_REMOTE_ERROR,
+                                )
+                            }
+                        }
+                    }
+
+                val nonNullPlayback =
+                    requireNotNull(playbackData) {
+                        getString(R.string.error_unknown)
+                    }
+                val streamUrl = cacheResolvedAudioPlayback(mediaId, nonNullPlayback)
+                val expiresAtMs = System.currentTimeMillis() + (nonNullPlayback.streamExpiresInSeconds * 1000L)
+
+                if (requestedVideoQuality != null &&
+                    nonNullPlayback.videoStreamUrl != null &&
+                    nonNullPlayback.videoFormat != null
+                ) {
+                    val qualityLabel = formatVideoQualityLabel(nonNullPlayback.videoFormat)
+                    videoUrlCache[videoUrlCacheKey(mediaId, requestedVideoQuality)] = CachedVideoStream(
+                        url = nonNullPlayback.videoStreamUrl,
+                        expiresAtMs = expiresAtMs,
+                        qualityLabel = qualityLabel,
                     )
-                }
-                recoverSongDeduped(mediaId, nonNullPlayback)
-
-                if (bypassCacheForQualityChange.remove(mediaId)) {
-                    Timber.tag(TAG).d("Cleared bypass cache flag for $mediaId after fresh fetch")
+                    if (currentMediaMetadata.value?.id == mediaId || lastTransitionedMediaId == mediaId) {
+                        currentVideoQualityLabel.value = qualityLabel
+                    }
                 }
 
-                val streamUrl = nonNullPlayback.streamUrl
-                currentStreamClient.value = nonNullPlayback.streamClient
-                currentStreamClientForMediaId = mediaId
-
-                songUrlCache[mediaId] =
-                    streamUrl to System.currentTimeMillis() + (nonNullPlayback.streamExpiresInSeconds * 1000L)
-
-                nonNullPlayback.playbackTracking?.videostatsPlaybackUrl?.baseUrl?.let {
-                    playbackUrlCache[cacheKey(mediaId)] = it
-                }
-
-                return@Factory dataSpec.withUri(streamUrl.toUri()).subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                return@withTryLock dataSpec.withUri(streamUrl.toUri()).subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
             }
         }
     }
 
-    private fun createMediaSourceFactory() =
-        DefaultMediaSourceFactory(
-            createDataSourceFactory(),
-            ExtractorsFactory {
-                arrayOf(MatroskaExtractor(), FragmentedMp4Extractor(), Mp4Extractor())
-            },
-        )
+    private fun createMediaSourceFactory(allowVideoProvider: () -> Boolean = { true }): MediaSource.Factory {
+        val extractorsFactory = ExtractorsFactory {
+            arrayOf(MatroskaExtractor(), FragmentedMp4Extractor(), Mp4Extractor())
+        }
+        val audioMediaSourceFactory = DefaultMediaSourceFactory(createDataSourceFactory(), extractorsFactory)
+        val videoMediaSourceFactory = DefaultMediaSourceFactory(createVideoDataSourceFactory(), extractorsFactory)
+
+        return object : MediaSource.Factory {
+            override fun setDrmSessionManagerProvider(
+                drmSessionManagerProvider: DrmSessionManagerProvider,
+            ): MediaSource.Factory {
+                audioMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                videoMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                return this
+            }
+
+            override fun setLoadErrorHandlingPolicy(
+                loadErrorHandlingPolicy: LoadErrorHandlingPolicy,
+            ): MediaSource.Factory {
+                audioMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                videoMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                return this
+            }
+
+            override fun getSupportedTypes(): IntArray = audioMediaSourceFactory.supportedTypes
+
+            override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+                val audioSource = audioMediaSourceFactory.createMediaSource(mediaItem)
+                val allowVideoNow = allowVideoProvider()
+                val builtState = desiredVideoStateFor(mediaItem, allowVideo = allowVideoNow)
+                if (allowVideoNow && mediaItem.mediaId.isNotBlank()) {
+                    synchronized(builtMediaSourceState) {
+                        if (mediaItem.mediaId == activeVideoTargetMediaId ||
+                            !builtMediaSourceState.containsKey(mediaItem.mediaId)
+                        ) {
+                            builtMediaSourceState[mediaItem.mediaId] = builtState
+                        }
+                    }
+                }
+                val baseSource: MediaSource =
+                    if (!builtState.attached) {
+                        audioSource
+                    } else {
+                        val videoMediaItem =
+                            mediaItem
+                                .buildUpon()
+                                .setCustomCacheKey(
+                                    buildVideoCacheKey(
+                                        mediaId = mediaItem.mediaId,
+                                        videoCacheKeySuffix = VIDEO_CACHE_KEY_SUFFIX,
+                                        qualityName = builtState.qualityName,
+                                    ),
+                                )
+                                .build()
+                        val videoSource = videoMediaSourceFactory.createMediaSource(videoMediaItem)
+                        MergingMediaSource(
+                            /* adjustPeriodTimeOffsets = */ true,
+                            /* clipDurations = */ true,
+                            audioSource,
+                            videoSource,
+                        )
+                    }
+                return MusicVideoAwareMediaSource(
+                    mediaSource = baseSource,
+                    builtVideoState = builtState,
+                    desiredVideoStateProvider = { desiredVideoStateFor(it, allowVideo = allowVideoProvider()) },
+                    shouldAllowRebuildProvider = { it.mediaId == pendingVideoRebuildMediaId },
+                )
+            }
+        }
+    }
 
     private fun createRenderersFactory(
         normalizationProcessor: VolumeNormalizationAudioProcessor,
@@ -5666,6 +6104,7 @@ class MusicService :
         crossfadeTriggerJob?.cancel()
         crossfadeTriggerJob = null
         if (!crossfadeEnabled || crossfadeDuration <= 0f || player.duration == C.TIME_UNSET || player.duration <= crossfadeDuration) return
+        if (shouldSkipCrossfadeForActiveMusicVideo()) return
         if (crossfadeGapless && isNextItemGapless()) return
         if (!player.hasNextMediaItem() && player.repeatMode != REPEAT_MODE_ONE) return
 
@@ -5711,8 +6150,10 @@ class MusicService :
             }
         if (targetIndex == C.INDEX_UNSET) return
 
-        secondaryPlayer = createExoPlayer()
+        secondaryPlayer = createExoPlayer(isSecondary = true)
         val secPlayer = secondaryPlayer!!
+        // Keep video disabled on secondaryPlayer so UIS7862 never opens two HW decoders at once.
+        secPlayer.setVideoTrackEnabled(false)
         secPlayer.addListener(secondaryPlayerListener)
 
         val itemCount = player.mediaItemCount
@@ -5755,9 +6196,14 @@ class MusicService :
         val currentPlayer = player
 
         fadingPlayer = currentPlayer
+        fadingPlayer?.setVideoTrackEnabled(false)
         player = nextPlayer
         _playerFlow.value = player
         secondaryPlayer = null
+        // Promoted secondaryPlayer built its timeline audio-only; clear built state so the
+        // upcoming onMediaItemTransition attaches video if a foreground surface is active.
+        builtMediaSourceState.clear()
+        applyVideoTrackSelection()
         VocalReductionController.setMonoInput(
             playerVocalReductionProcessors[player]?.inputChannelCount == 1,
         )

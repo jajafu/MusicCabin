@@ -63,7 +63,11 @@ sealed class Screens(
     val isPhotoFrame: Boolean get() = this == PhotoFrame || this == PhotoFrameV2
 
     companion object {
+        const val MV_KTV_ROUTE = "mv_ktv"
+
         fun isPhotoFrameRoute(route: String?) = route == PhotoFrame.route || route == PhotoFrameV2.route
+
+        fun isFullScreenOverlayRoute(route: String?) = isPhotoFrameRoute(route) || route == MV_KTV_ROUTE
 
         // A destination may be initialized before this companion (for example by a deep link).
         val MainScreens by lazy {

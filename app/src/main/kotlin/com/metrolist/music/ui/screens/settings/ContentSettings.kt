@@ -74,6 +74,7 @@ import com.metrolist.music.constants.HiddenArtistIdsKey
 import com.metrolist.music.constants.HiddenArtistLabelsKey
 import com.metrolist.music.constants.LanguageCodeToName
 import com.metrolist.music.constants.LyricsProviderOrderKey
+import com.metrolist.music.constants.LyricsS2tEnabledKey
 import com.metrolist.music.constants.ProxyEnabledKey
 import com.metrolist.music.constants.ProxyPasswordKey
 import com.metrolist.music.constants.ProxyTypeKey
@@ -107,6 +108,7 @@ fun ContentSettings(
     val database = LocalDatabase.current
     // Used only before Android 13
     val (appLanguage, onAppLanguageChange) = rememberPreference(key = AppLanguageKey, defaultValue = SYSTEM_DEFAULT)
+    val (lyricsS2tEnabled, onLyricsS2tEnabledChange) = rememberPreference(key = LyricsS2tEnabledKey, defaultValue = true)
 
     val (contentLanguage, onContentLanguageChange) = rememberPreference(key = ContentLanguageKey, defaultValue = "system")
     val (contentCountry, onContentCountryChange) = rememberPreference(key = ContentCountryKey, defaultValue = "system")
@@ -1048,6 +1050,27 @@ fun ContentSettings(
                     title = { Text(stringResource(R.string.lyrics_provider_priority)) },
                     description = { Text(stringResource(R.string.lyrics_provider_priority_desc)) },
                     onClick = { showProviderPriorityDialog = true }
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.translate),
+                    title = { Text(stringResource(R.string.lyrics_s2t)) },
+                    description = { Text(stringResource(R.string.lyrics_s2t_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = lyricsS2tEnabled,
+                            onCheckedChange = onLyricsS2tEnabledChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (lyricsS2tEnabled) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { onLyricsS2tEnabledChange(!lyricsS2tEnabled) }
                 )
             )
         )

@@ -57,6 +57,8 @@ import com.metrolist.music.constants.KeepScreenOn
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.constants.MusicVideoPlaybackKey
+import com.metrolist.music.constants.MusicVideoQuality
+import com.metrolist.music.constants.MusicVideoQualityKey
 import com.metrolist.music.constants.PauseOnMute
 import com.metrolist.music.constants.PersistentQueueKey
 import com.metrolist.music.constants.PersistentShuffleAcrossQueuesKey
@@ -234,12 +236,35 @@ fun PlayerSettings(
         defaultValue = false
     )
 
+    val (musicVideoQuality, onMusicVideoQualityChange) = rememberEnumPreference(
+        MusicVideoQualityKey,
+        defaultValue = MusicVideoQuality.P480
+    )
+
+    var showMusicVideoQualityDialog by remember {
+        mutableStateOf(false)
+    }
+
     var showAudioQualityDialog by remember {
         mutableStateOf(false)
     }
 
     var showLoudnessLevelDialog by remember {
         mutableStateOf(false)
+    }
+
+    if (showMusicVideoQualityDialog) {
+        EnumDialog(
+            onDismiss = { showMusicVideoQualityDialog = false },
+            onSelect = {
+                onMusicVideoQualityChange(it)
+                showMusicVideoQualityDialog = false
+            },
+            title = stringResource(R.string.music_video_quality),
+            current = musicVideoQuality,
+            values = MusicVideoQuality.entries,
+            valueText = { it.label }
+        )
     }
 
     if (showAudioQualityDialog) {
@@ -318,6 +343,16 @@ fun PlayerSettings(
                     },
                     onClick = { onMusicVideoPlaybackChange(!musicVideoPlayback) }
                 ))
+                if (musicVideoPlayback) {
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.tune),
+                        title = { Text(stringResource(R.string.music_video_quality)) },
+                        description = {
+                            Text(stringResource(R.string.music_video_quality_desc, musicVideoQuality.label))
+                        },
+                        onClick = { showMusicVideoQualityDialog = true }
+                    ))
+                }
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.graphic_eq),
                     title = { Text(stringResource(R.string.audio_quality)) },

@@ -103,6 +103,7 @@ import com.metrolist.music.photo.FRAME_TEXT_BASELINE_SCALE
 import com.metrolist.music.photo.FrameLyricsOverlay
 import com.metrolist.music.photo.FrameLyricsSourcePicker
 import com.metrolist.music.photo.FramePhotoOrientation
+import com.metrolist.music.photo.SharedFrameImmersiveMode
 import com.metrolist.music.photo.FramePhotoReceiver
 import com.metrolist.music.photo.cachedOrientation
 import com.metrolist.music.photo.FramePlaybackCommand
@@ -221,7 +222,7 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
             viewModel.attachGuestRole(role == RoomRole.GUEST)
         }
     }
-    FrameImmersiveMode(foreground)
+    SharedFrameImmersiveMode(foreground)
 
     BoxWithConstraints(
         Modifier.fillMaxSize().background(Color.Black)
@@ -373,7 +374,6 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
         if (state.settings.showLyrics && !showSettings && !showMediaBrowser) {
             FrameLyricsOverlay(
                 uiScale = uiScale,
-                s2tEnabled = state.settings.s2tEnabled,
                 extraBottomPadding = lyricsBottomPadding,
                 previewPositionMs = scrubPreviewMs,
             )
@@ -759,36 +759,6 @@ private fun isFrameRevealKey(keyCode: Int): Boolean = when (keyCode) {
     AndroidKeyEvent.KEYCODE_DPAD_CENTER,
     AndroidKeyEvent.KEYCODE_ENTER -> true
     else -> false
-}
-
-@Composable
-private fun FrameImmersiveMode(active: Boolean) {
-    val context = LocalContext.current
-    DisposableEffect(context, active) {
-        var unwrapped: Context = context
-        while (unwrapped is ContextWrapper && unwrapped !is Activity) unwrapped = unwrapped.baseContext
-        val activity = unwrapped as? Activity
-        if (!active || activity == null) return@DisposableEffect onDispose { }
-        val window = activity.window
-        // A photo slideshow is not video playback, so nothing holds the
-        // idle timer while it runs. Without this flag the TV starts its
-        // screensaver (dream) after the system timeout even mid-slideshow.
-        val keepScreenOn = window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        val insets = ViewCompat.getRootWindowInsets(window.decorView)
-        val statusVisible = insets?.isVisible(WindowInsetsCompat.Type.statusBars()) ?: true
-        val navigationVisible = insets?.isVisible(WindowInsetsCompat.Type.navigationBars()) ?: true
-        val behavior = controller.systemBarsBehavior
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-        onDispose {
-            if (!keepScreenOn) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            controller.systemBarsBehavior = behavior
-            if (statusVisible) controller.show(WindowInsetsCompat.Type.statusBars()) else controller.hide(WindowInsetsCompat.Type.statusBars())
-            if (navigationVisible) controller.show(WindowInsetsCompat.Type.navigationBars()) else controller.hide(WindowInsetsCompat.Type.navigationBars())
-        }
-    }
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

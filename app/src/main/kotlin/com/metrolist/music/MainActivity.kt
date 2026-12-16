@@ -781,7 +781,7 @@ class MainActivity : ComponentActivity() {
 
                 val shouldShowNavigationBar =
                     remember(currentRoute, navigationItemRoutes) {
-                        !Screens.isPhotoFrameRoute(currentRoute) && (currentRoute == null ||
+                        !Screens.isFullScreenOverlayRoute(currentRoute) && (currentRoute == null ||
                             navigationItemRoutes.contains(currentRoute) ||
                             currentRoute!!.startsWith("search/"))
                     }
@@ -1017,7 +1017,7 @@ class MainActivity : ComponentActivity() {
                         snackbarHost = { SnackbarHost(snackbarHostState) },
                         topBar = {
                             AnimatedVisibility(
-                                visible = shouldShowTopBar && !Screens.isPhotoFrameRoute(currentRoute),
+                                visible = shouldShowTopBar && !Screens.isFullScreenOverlayRoute(currentRoute),
                                 enter = fadeIn(animationSpec = tween(durationMillis = 300)),
                                 exit = fadeOut(animationSpec = tween(durationMillis = 200)),
                             ) {
@@ -1092,7 +1092,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         bottomBar = bottomBarContent@{
-                            if (Screens.isPhotoFrameRoute(currentRoute)) return@bottomBarContent
+                            if (Screens.isFullScreenOverlayRoute(currentRoute)) return@bottomBarContent
                             val currentBackStackEntry = navController.currentBackStackEntry // reads reactively outside remember
 
                             val onNavItemClick: (Screens, Boolean) -> Unit =
@@ -1287,7 +1287,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
 
-                            if (showRail && currentRoute != "wrapped" && !Screens.isPhotoFrameRoute(currentRoute)) {
+                            if (showRail && currentRoute != "wrapped" && !Screens.isFullScreenOverlayRoute(currentRoute)) {
                                 AppNavigationRail(
                                     navigationItems = navigationItems,
                                     currentRoute = currentRoute,

@@ -196,8 +196,10 @@ class LocalPhotoCatalog internal constructor(
             damaged = true
             emptyList()
         }
+        val rawSettingsJson = stored[SettingsKey]
+        migrateLegacyFrameS2tIfNeeded(stored, rawSettingsJson, preferences)
         val settings = try {
-            stored[SettingsKey]?.let { json.decodeFromString<FrameSettings>(it) }?.validated() ?: FrameSettings()
+            rawSettingsJson?.let { json.decodeFromString<FrameSettings>(it) }?.validated() ?: FrameSettings()
         } catch (_: SerializationException) {
             damaged = true
             FrameSettings()

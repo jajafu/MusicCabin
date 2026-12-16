@@ -92,6 +92,7 @@ import com.metrolist.music.photo.FramePlaybackCommand
 import com.metrolist.music.photo.FramePlaybackState
 import com.metrolist.music.photo.MediaStorePhotoBrowser
 import com.metrolist.music.photo.PhotoFramePlayback
+import com.metrolist.music.photo.SharedFrameImmersiveMode
 import com.metrolist.music.photo.frameLyricsBottomClearance
 import com.metrolist.music.photo.rememberFrameProgressDurationMs
 import com.metrolist.music.ui.component.rememberFrameUiScale
@@ -166,7 +167,7 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
             viewModel.attachGuestRole(role == RoomRole.GUEST)
         }
     }
-    FrameImmersiveMode(foreground)
+    SharedFrameImmersiveMode(foreground)
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         // Bound decoding even on a 4K display; never decode at the photo's original size.
@@ -305,7 +306,6 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
         if (state.settings.showLyrics && !showSettings && !showMediaBrowser) {
             FrameLyricsOverlay(
                 uiScale = uiScale,
-                s2tEnabled = state.settings.s2tEnabled,
                 extraBottomPadding = lyricsBottomPadding,
                 previewPositionMs = scrubPreviewMs,
             )
@@ -402,33 +402,6 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
             onCancelScan = viewModel::cancelOperation,
             onSettings = viewModel::updateSettings,
         )
-    }
-}
-
-@Composable
-private fun FrameImmersiveMode(active: Boolean) {
-    val context = LocalContext.current
-    DisposableEffect(context, active) {
-        var unwrapped: Context = context
-        while (unwrapped is ContextWrapper && unwrapped !is Activity) unwrapped = unwrapped.baseContext
-        val activity = unwrapped as? Activity
-        if (!active || activity == null) return@DisposableEffect onDispose { }
-        val window = activity.window
-        val keepScreenOn = window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        val insets = ViewCompat.getRootWindowInsets(window.decorView)
-        val statusVisible = insets?.isVisible(WindowInsetsCompat.Type.statusBars()) ?: true
-        val navigationVisible = insets?.isVisible(WindowInsetsCompat.Type.navigationBars()) ?: true
-        val behavior = controller.systemBarsBehavior
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-        onDispose {
-            if (!keepScreenOn) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            controller.systemBarsBehavior = behavior
-            if (statusVisible) controller.show(WindowInsetsCompat.Type.statusBars()) else controller.hide(WindowInsetsCompat.Type.statusBars())
-            if (navigationVisible) controller.show(WindowInsetsCompat.Type.navigationBars()) else controller.hide(WindowInsetsCompat.Type.navigationBars())
-        }
     }
 }
 

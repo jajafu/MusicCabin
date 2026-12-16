@@ -4,6 +4,30 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.20
+
+### 中文
+
+- 修復 YouTube 停止提供單一影音合併檔（`itag 18`）導致 MV 影片無法播放的問題，改為使用 Media3 原生 `MergingMediaSource` 零轉碼即時同步合併「視訊分離軌」與「音訊分離軌」：
+  - 改以 `VISIONOS` 為主力搭配既有 `WEB_REMIX`／`TVHTML5`（含 Cipher 與 PoToken）解析分離串流，並以尾段 Byte-Range 驗證排除中後段 403 網址，同一次 `/player` 請求同時取得音畫串流，保留原有高音質、EQ、響度正規化、KTV 人聲消除與離線音訊快取。
+  - 針對車機（如 UIS7862）效能最佳化：嚴格優先選擇 H.264（`avc1`）硬體解碼與 30fps（避開 AV1 軟體解碼）、視訊軌不佔用音樂快取與不預載大檔、Crossfade 副播放器停用視訊軌避免雙硬解衝突。
+  - 新增 **MV 畫質選擇（480p / 720p / 1080p）**：預設 `480p`（兼顧行動網路流暢度），使用者於「設定 → 播放與音訊」或全螢幕內調整後會記憶設定，後續所有 MV 自動套用該畫質並即時重載生效。
+- 新增 **MV 全螢幕按鈕與全螢幕 MV KTV 模式**：
+  - 播放頁 MV 畫面左上角新增「全螢幕」按鈕，點擊即可進入全螢幕沉浸式 MV KTV（採 `SurfaceView` 硬體疊層直出、維持螢幕恆亮、切回時無縫保留播放頁狀態）。
+  - 全螢幕 MV KTV 整合與相框 KTV 一致的體驗：底部疊加同步／逐字 KTV 歌詞、可拖曳進度條（含即時歌詞預覽），上方控制列提供時鐘、曲目資訊、上一首／播放暫停／下一首、歌詞開關（支援中英文多語言）、**歌詞更換**（搜尋所有歌詞來源並重置偏移）、歌詞偏移 `±50ms`、**KTV 人聲消除（原唱／伴奏）**、畫質快速切換（480p／720p／1080p）與退出全螢幕；播放中閒置 5 秒自動隱藏控制列，播放到純音訊歌曲時平滑切換為專輯封面背景。
+- 抽取並共用 **「中文歌詞簡轉繁」** 設定（預設開啟）：將原先相框 KTV 的簡轉繁開關統一至 DataStore 單一設定鍵（`LyricsS2tEnabledKey`），於「設定 → 內容 → 歌詞」中新增「中文歌詞簡轉繁」開關，與相框 KTV 設定面板雙向連動，並同時套用於相框 KTV 與全螢幕 MV 歌詞；版本 code 346，無資料庫 schema 變更。
+
+### English
+
+- Fixed broken MV video playback caused by YouTube removing single-file muxed formats (`itag 18`) by switching to zero-transcode real-time adaptive stream merging via Media3 `MergingMediaSource`:
+  - Resolves separate adaptive video and audio tracks through `VISIONOS` with `WEB_REMIX` / `TVHTML5` (cipher + PoToken) fallback and tail byte-range validation to reject mid-stream 403 URLs, sharing a single `/player` request while keeping full audio quality, EQ, loudness normalization, vocal reduction, and offline audio caching intact.
+  - Tuned for low-power car head units (such as Unisoc UIS7862): strictly prioritizes H.264 (`avc1`) hardware decoding and `<= 30fps` over VP9/AV1, streams video directly without evicting `playerCache` audio or prefetching large video files, and keeps video disabled on the crossfade secondary player to prevent dual hardware decoder contention.
+  - Added persistent **MV video quality selection (`480p` / `720p` / `1080p`)**, defaulting to `480p` for mobile networks; once changed in Settings → Playback and audio or inside fullscreen MV KTV, all subsequent MVs remember and apply the selected resolution immediately.
+- Added a **Fullscreen button** on the MV video and a **Fullscreen MV KTV mode**:
+  - Tapping the fullscreen button on the player MV opens an immersive fullscreen MV KTV screen (`SurfaceView` hardware composition, keep-screen-on, seamless render-token handoff without black flash).
+  - Reuses the Photo Frame KTV overlay system over live MV video: bottom synced/word-level KTV lyrics, interactive bottom seek bar with live lyrics scrub preview, and an auto-hiding (5s idle while playing) top bar with clock, song info, playback controls, localized lyrics on/off toggle, lyrics source picker (`FrameLyricsSourcePicker`), `±50ms` lyrics offset, KTV vocal reduction toggle, quick 480p/720p/1080p quality selector, and exit fullscreen; audio-only tracks in the queue smoothly display album cover art instead of leaving fullscreen.
+- Unified **Convert Chinese lyrics to Traditional (S2T)** into a single shared DataStore preference (`LyricsS2tEnabledKey`, default ON): added the toggle under Settings → Content → Lyrics and wired all Photo Frame KTV settings panels and `FrameLyricsOverlay` to the same source of truth so Photo Frame KTV and Fullscreen MV KTV stay synchronized without duplicated code; version code 346, no database schema change.
+
 ## 13.8.19
 
 ### 中文

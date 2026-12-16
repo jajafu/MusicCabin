@@ -32,6 +32,7 @@ import coil3.Image
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.photo.FrameCatalogState
+import com.metrolist.music.constants.LyricsS2tEnabledKey
 import com.metrolist.music.photo.FrameError
 import com.metrolist.music.photo.FramePhotoReceiver
 import com.metrolist.music.photo.FrameSelectionType
@@ -43,6 +44,7 @@ import com.metrolist.music.photo.v2.drive.DriveProbeState
 import com.metrolist.music.playback.audio.VocalReductionController
 import com.metrolist.music.ui.component.Material3SettingsGroup
 import com.metrolist.music.ui.component.Material3SettingsItem
+import com.metrolist.music.utils.rememberPreference
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,6 +75,7 @@ internal fun PhotoFrameV2SettingsPanel(
     var confirmClearReceived by rememberSaveable { mutableStateOf(false) }
     var confirmDisconnect by rememberSaveable { mutableStateOf(false) }
     var transferOpen by rememberSaveable { mutableStateOf(false) }
+    val (lyricsS2tEnabled, onLyricsS2tEnabledChange) = rememberPreference(LyricsS2tEnabledKey, defaultValue = true)
     val vocalReduction by VocalReductionController.enabled.collectAsStateWithLifecycle()
     val isMonoInput by VocalReductionController.monoInput.collectAsStateWithLifecycle()
     val isCasting = LocalPlayerConnection.current?.service?.castConnectionHandler?.isCasting?.collectAsStateWithLifecycle()?.value == true
@@ -301,13 +304,13 @@ internal fun PhotoFrameV2SettingsPanel(
                                     icon = painterResource(R.drawable.lyrics),
                                     title = { Text(frameV2String(FrameV2Text.S2tMode)) },
                                     enabled = enabled && state.settings.showLyrics,
-                                    onClick = { onSettings(state.settings.copy(s2tEnabled = !state.settings.s2tEnabled)) },
+                                    onClick = { onLyricsS2tEnabledChange(!lyricsS2tEnabled) },
                                     trailingContent = {
                                         FrameSettingSwitch(
                                             frameV2String(FrameV2Text.S2tMode),
-                                            state.settings.s2tEnabled,
+                                            lyricsS2tEnabled,
                                             enabled && state.settings.showLyrics,
-                                        ) { onSettings(state.settings.copy(s2tEnabled = it)) }
+                                        ) { onLyricsS2tEnabledChange(it) }
                                     },
                                 ),
                                 Material3SettingsItem(

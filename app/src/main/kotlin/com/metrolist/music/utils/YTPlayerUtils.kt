@@ -16,6 +16,7 @@ import com.metrolist.innertube.models.response.PlayerResponse
 import com.metrolist.innertube.strategy.ContentAwareFallbackStrategy
 import com.metrolist.innertube.strategy.ContentHints
 import com.metrolist.music.constants.AudioQuality
+import com.metrolist.music.constants.MusicVideoQuality
 import com.metrolist.music.utils.YTPlayerUtils.MAIN_CLIENT
 import com.metrolist.music.utils.YTPlayerUtils.validateStatus
 import com.metrolist.music.utils.cipher.CipherDeobfuscator
@@ -112,11 +113,25 @@ object YTPlayerUtils {
         val streamUrl: String,
         val streamExpiresInSeconds: Int,
         val streamClient: String = "unknown",
+        val videoFormat: PlayerResponse.StreamingData.Format? = null,
+        val videoStreamUrl: String? = null,
+    )
+
+    data class VideoStreamData(
+        val format: PlayerResponse.StreamingData.Format,
+        val streamUrl: String,
+        val streamExpiresInSeconds: Int,
+        val streamClient: String = "unknown",
+        val audioPlaybackData: PlaybackData? = null,
     )
     /**
      * Custom player response intended to use for playback.
      * Metadata like audioConfig and videoDetails are from [MAIN_CLIENT].
      * Metadata and stream formats may come from different clients.
+     *
+     * When [requestedVideoQuality] is non-null, an adaptive video-only stream is also resolved
+     * from the same player response when available so MV playback can use [MergingMediaSource]
+     * without an extra `/player` round-trip.
      */
     suspend fun playerResponseForPlayback(
         videoId: String,
@@ -124,6 +139,7 @@ object YTPlayerUtils {
         audioQuality: AudioQuality,
         connectivityManager: ConnectivityManager,
         contentHints: ContentHints = ContentHints(),
+        requestedVideoQuality: MusicVideoQuality? = null,
     ): Result<PlaybackData> = runCatching {
         Timber.tag(TAG).d("=== PLAYER RESPONSE FOR PLAYBACK ===")
         Timber.tag(TAG).d("videoId: $videoId")
@@ -218,7 +234,11 @@ object YTPlayerUtils {
         var bestFallbackExpiry: Int? = null
         var bestFallbackResponse: PlayerResponse? = null
         var bestFallbackClient: String? = null
+        var bestFallbackVideoFormat: PlayerResponse.StreamingData.Format? = null
+        var bestFallbackVideoUrl: String? = null
         var successClient: String? = null
+        var resolvedVideoFormat: PlayerResponse.StreamingData.Format? = null
+        var resolvedVideoUrl: String? = null
 
         val hasHighQuality = mainPlayerResponse?.streamingData?.adaptiveFormats?.any { it.audioQuality == "AUDIO_QUALITY_HIGH" } == true
 
@@ -227,6 +247,8 @@ object YTPlayerUtils {
             format = null
             streamUrl = null
             streamExpiresInSeconds = null
+            resolvedVideoFormat = null
+            resolvedVideoUrl = null
 
             // decide which client to use for streams and load its player response
             val disabledClientName = if (client.clientName == "TVHTML5_SIMPLY") {
@@ -408,6 +430,20 @@ object YTPlayerUtils {
                         bestFallbackExpiry = streamExpiresInSeconds
                         bestFallbackResponse = streamPlayerResponse
                         bestFallbackClient = currentClient.clientName
+                        if (requestedVideoQuality != null && !isRangeRestrictedVideoClient(currentClient)) {
+                            val candidateVideo = resolveAdaptiveVideoFromResponse(
+                                responseToUse = responseToUse,
+                                videoId = videoId,
+                                targetQuality = requestedVideoQuality,
+                                client = currentClient,
+                                poToken = poToken,
+                                skipNewPipe = wasOriginallyAgeRestricted,
+                                validateTail = true,
+                                allowHeadFallback = currentClient.clientName != "WEB_REMIX",
+                            )
+                            bestFallbackVideoFormat = candidateVideo?.first
+                            bestFallbackVideoUrl = candidateVideo?.second
+                        }
                     }
                     continue
                 }
@@ -418,6 +454,20 @@ object YTPlayerUtils {
                     Timber.tag(TAG)
                         .i("Playback: client=${currentClient.clientName}, videoId=$videoId")
                     successClient = currentClient.clientName
+                    if (requestedVideoQuality != null && !isRangeRestrictedVideoClient(currentClient)) {
+                        val candidateVideo = resolveAdaptiveVideoFromResponse(
+                            responseToUse = responseToUse,
+                            videoId = videoId,
+                            targetQuality = requestedVideoQuality,
+                            client = currentClient,
+                            poToken = poToken,
+                            skipNewPipe = wasOriginallyAgeRestricted,
+                            validateTail = true,
+                            allowHeadFallback = currentClient.clientName != "WEB_REMIX",
+                        )
+                        resolvedVideoFormat = candidateVideo?.first
+                        resolvedVideoUrl = candidateVideo?.second
+                    }
                     break
                 }
 
@@ -434,6 +484,20 @@ object YTPlayerUtils {
                     Timber.tag(logTag).d("WEB_REMIX — skipping HEAD validation, letting ExoPlayer try directly")
                     Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId")
                     successClient = currentClient.clientName
+                    if (requestedVideoQuality != null) {
+                        val candidateVideo = resolveAdaptiveVideoFromResponse(
+                            responseToUse = responseToUse,
+                            videoId = videoId,
+                            targetQuality = requestedVideoQuality,
+                            client = currentClient,
+                            poToken = poToken,
+                            skipNewPipe = wasOriginallyAgeRestricted,
+                            validateTail = true,
+                            allowHeadFallback = false,
+                        )
+                        resolvedVideoFormat = candidateVideo?.first
+                        resolvedVideoUrl = candidateVideo?.second
+                    }
                     break
                 }
 
@@ -443,6 +507,19 @@ object YTPlayerUtils {
                     // Log for release builds
                     Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId")
                     successClient = currentClient.clientName
+                    if (requestedVideoQuality != null && !isRangeRestrictedVideoClient(currentClient)) {
+                        val candidateVideo = resolveAdaptiveVideoFromResponse(
+                            responseToUse = responseToUse,
+                            videoId = videoId,
+                            targetQuality = requestedVideoQuality,
+                            client = currentClient,
+                            poToken = poToken,
+                            skipNewPipe = wasOriginallyAgeRestricted,
+                            validateTail = true,
+                        )
+                        resolvedVideoFormat = candidateVideo?.first
+                        resolvedVideoUrl = candidateVideo?.second
+                    }
                     break
                 } else {
                     Timber.tag(logTag).d("Stream validation failed for client: ${currentClient.clientName}")
@@ -470,6 +547,8 @@ object YTPlayerUtils {
             streamExpiresInSeconds = bestFallbackExpiry
             streamPlayerResponse = bestFallbackResponse
             successClient = bestFallbackClient
+            resolvedVideoFormat = bestFallbackVideoFormat
+            resolvedVideoUrl = bestFallbackVideoUrl
         }
 
         if (streamPlayerResponse == null) {
@@ -522,128 +601,271 @@ object YTPlayerUtils {
             streamUrl,
             streamExpiresInSeconds,
             streamClient = successClient ?: "unknown",
+            videoFormat = resolvedVideoFormat,
+            videoStreamUrl = resolvedVideoUrl,
         )
     }.onFailure { e ->
         println("[PLAYBACK_DEBUG] EXCEPTION during playback for videoId=$videoId: ${e::class.simpleName}: ${e.message}")
         e.printStackTrace()
     }
     /**
-     * Clients that can hand out muxed (audio + video) streams on the regular YouTube site, tried
-     * in order. YouTube accepts and rejects each of them independently per network, session and
-     * app version — the previous single-client MV path failed hard everywhere once YouTube started
-     * answering the bare ANDROID request with HTTP 400 — so the first client that yields a
-     * playable muxed format wins.
+     * Clients capable of serving full-range adaptive video-only streams (480p–1080p) without
+     * YouTube's mid-stream GVS PoToken 403 cutoff.
+     *
+     * Note: MOBILE (ANDROID) moved to SABR with no direct adaptive URLs, and IOS / ANDROID_VR
+     * without GVS PoToken serve HTTP 206 for the opening ~1 MB and then 403 on mid/end ranges.
+     * VISIONOS works unauthenticated across full ranges, while WEB_REMIX / TVHTML5 / WEB_CREATOR
+     * provide authenticated & cipher/PoToken fallback.
      */
-    private val videoPlaybackClients: List<YouTubeClient> =
+    private val adaptiveVideoClients: List<Pair<YouTubeClient, String>> =
         listOf(
-            YouTubeClient.MOBILE,
-            YouTubeClient.IOS,
-            YouTubeClient.TVHTML5_SIMPLY_EMBEDDED_PLAYER,
+            YouTubeClient.VISIONOS to YouTubeClient.ORIGIN_YOUTUBE_MUSIC,
+            YouTubeClient.VISIONOS to YouTubeClient.ORIGIN_YOUTUBE,
+            YouTubeClient.WEB_REMIX to YouTubeClient.ORIGIN_YOUTUBE_MUSIC,
+            YouTubeClient.TVHTML5 to YouTubeClient.ORIGIN_YOUTUBE_MUSIC,
+            YouTubeClient.TVHTML5_SIMPLY to YouTubeClient.ORIGIN_YOUTUBE_MUSIC,
+            YouTubeClient.WEB_CREATOR to YouTubeClient.ORIGIN_YOUTUBE_MUSIC,
         )
 
-    // Clients rejected at the request level (HTTP 4xx, transport errors) or serving no muxed
-    // format are parked here so later MV songs skip the wasted round trip. Playability failures
-    // are per-video and do NOT park a client. Mirrors upstream's 120s failure TTL.
-    private val videoClientFailureUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private const val VIDEO_CLIENT_FAILURE_TTL_MS = 120_000L
+    private fun isRangeRestrictedVideoClient(client: YouTubeClient): Boolean =
+        client.clientName == "IOS" || client.clientName == "ANDROID_VR"
 
-    /**
-     * Resolves a muxed (audio + video) stream for a music video.
-     *
-     * The music.youtube.com player endpoint answers video content with a bot check, so this asks
-     * the regular YouTube site with the video-capable clients in [videoPlaybackClients] and picks
-     * a 360p single-file format (itag 18). Both tracks then travel through the existing ExoPlayer
-     * pipeline, and no separate audio-only request is made.
-     */
-    suspend fun playerResponseForVideoPlayback(videoId: String): Result<PlaybackData> = runCatching {
-        Timber.tag(TAG).i("MV playback: resolving www.youtube.com stream for $videoId")
-        val nowMs = System.currentTimeMillis()
-        var lastFailure: Throwable? = null
+    private suspend fun applyWebClientUrlTransforms(
+        rawUrl: String,
+        client: YouTubeClient,
+        poToken: PoTokenResult?,
+    ): String {
+        val needsNTransform = client.useWebPoTokens ||
+            client.clientName in listOf("WEB", "WEB_REMIX", "WEB_CREATOR", "TVHTML5")
+        if (!needsNTransform) return rawUrl
 
-        for (client in videoPlaybackClients) {
-            if ((videoClientFailureUntilMs[client.clientName] ?: 0L) > nowMs) {
-                Timber.tag(TAG).d("MV playback: skipping ${client.clientName} (recently failed)")
-                continue
+        return try {
+            var transformed = CipherDeobfuscator.transformNParamInUrl(rawUrl)
+            val needsPoToken = client.useWebPoTokens && poToken?.streamingDataPoToken != null
+            if (needsPoToken) {
+                val separator = if ("?" in transformed) "&" else "?"
+                transformed = "${transformed}${separator}pot=${Uri.encode(poToken.streamingDataPoToken)}"
             }
-            if (client.clientName.startsWith("TVHTML5") && "TVHTML5" in disabledStreamClients) {
-                Timber.tag(TAG).d("MV playback: skipping ${client.clientName} (disabled in stream sources)")
-                continue
-            }
-
-            val response =
-                YouTube.player(
-                    videoId = videoId,
-                    client = client,
-                    apiOrigin = YouTubeClient.ORIGIN_YOUTUBE,
-                ).onFailure {
-                    Timber.tag(TAG).w(it, "MV playback: ${client.clientName} player request failed for $videoId")
-                }.getOrNull()
-
-            if (response == null) {
-                // Request-level rejection (HTTP 400/403, network): park the client for a while.
-                videoClientFailureUntilMs[client.clientName] = System.currentTimeMillis() + VIDEO_CLIENT_FAILURE_TTL_MS
-                continue
-            }
-
-            if (response.playabilityStatus.status != "OK") {
-                // Unavailable for this client but not a client-level rejection: don't park it,
-                // another client may still serve the video.
-                Timber.tag(TAG)
-                    .w("MV playback: ${client.clientName} playability ${response.playabilityStatus.status} for $videoId: ${response.playabilityStatus.reason}")
-                lastFailure =
-                    PlaybackException(
-                        response.playabilityStatus.reason ?: "Video unavailable",
-                        null,
-                        PlaybackException.ERROR_CODE_REMOTE_ERROR,
-                    )
-                continue
-            }
-
-            val streamingData = response.streamingData
-            val format = streamingData?.let { selectMuxedVideoFormat(it.formats.orEmpty()) }
-            if (streamingData == null || format == null) {
-                Timber.tag(TAG).w("MV playback: ${client.clientName} returned no muxed format for $videoId")
-                videoClientFailureUntilMs[client.clientName] = System.currentTimeMillis() + VIDEO_CLIENT_FAILURE_TTL_MS
-                continue
-            }
-
-            val streamUrl =
-                findUrlOrNull(format, videoId, response)
-                    ?: run {
-                        Timber.tag(TAG).w("MV playback: ${client.clientName} muxed URL unresolvable for $videoId")
-                        videoClientFailureUntilMs[client.clientName] = System.currentTimeMillis() + VIDEO_CLIENT_FAILURE_TTL_MS
-                        continue
-                    }
-
-            videoClientFailureUntilMs.remove(client.clientName)
-            Timber.tag(TAG)
-                .i("MV playback: itag=${format.itag}, ${format.width}x${format.height}, client=${client.clientName}")
-            return@runCatching PlaybackData(
-                audioConfig = response.playerConfig?.audioConfig,
-                videoDetails = response.videoDetails,
-                playbackTracking = response.playbackTracking,
-                format = format,
-                streamUrl = streamUrl,
-                streamExpiresInSeconds = streamingData.expiresInSeconds,
-                streamClient = "WWW_${client.clientName}",
-            )
+            transformed
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "Video URL n-transform or pot append failed: ${e.message}")
+            rawUrl
         }
+    }
 
-        throw lastFailure ?: Exception("No muxed video client succeeded")
-    }.onFailure {
-        Timber.tag(TAG).w(it, "MV playback: stream resolution failed for $videoId")
+    private suspend fun resolveAdaptiveVideoFromResponse(
+        responseToUse: PlayerResponse,
+        videoId: String,
+        targetQuality: MusicVideoQuality,
+        client: YouTubeClient,
+        poToken: PoTokenResult?,
+        skipNewPipe: Boolean,
+        validateTail: Boolean,
+        allowHeadFallback: Boolean = true,
+    ): Pair<PlayerResponse.StreamingData.Format, String>? {
+        val adaptiveFormats = responseToUse.streamingData?.adaptiveFormats.orEmpty()
+        val videoFormat = selectAdaptiveVideoFormat(adaptiveFormats, targetQuality) ?: return null
+        val rawUrl = findUrlOrNull(videoFormat, videoId, responseToUse, skipNewPipe = skipNewPipe) ?: return null
+        val finalUrl = applyWebClientUrlTransforms(rawUrl, client, poToken)
+        if (validateTail && !validateTailRangeStatus(finalUrl, videoFormat.contentLength, allowHeadFallback)) {
+            Timber.tag(TAG).w(
+                "MV playback: tail range validation failed for client=${client.clientName} itag=${videoFormat.itag}",
+            )
+            return null
+        }
+        Timber.tag(TAG).i(
+            "MV adaptive video resolved: itag=${videoFormat.itag}, ${videoFormat.width}x${videoFormat.height}, " +
+                "fps=${videoFormat.fps}, mime=${videoFormat.mimeType.substringBefore(';')}, client=${client.clientName}",
+        )
+        return videoFormat to finalUrl
     }
 
     /**
-     * Picks the 360p single-file video format. Muxed 720p+ formats are not offered by the
-     * ANDROID client without extra work, and 360p keeps the first phase bandwidth-friendly.
+     * Resolves an adaptive video-only stream for a music video (paired with ExoPlayer's audio source
+     * via MergingMediaSource). When [audioQuality] and [connectivityManager] are also supplied,
+     * opportunistically resolves the audio stream from the exact same [PlayerResponse] so the
+     * parallel audio loader hits cache instead of issuing a second `/player` call.
      */
-    internal fun selectMuxedVideoFormat(
+    suspend fun playerResponseForVideoStream(
+        videoId: String,
+        targetQuality: MusicVideoQuality = MusicVideoQuality.P480,
+        contentHints: ContentHints = ContentHints(),
+        audioQuality: AudioQuality? = null,
+        connectivityManager: ConnectivityManager? = null,
+    ): Result<VideoStreamData> = runCatching {
+        Timber.tag(TAG).i("MV video stream: resolving adaptive stream for $videoId (target=${targetQuality.label})")
+        val isLoggedIn = YouTube.cookie != null
+        val sessionId = YouTube.visitorData
+        // Fetch STS and PoToken lazily only when a client requires them so VISIONOS resolves
+        // immediately without blocking 2+ seconds on BotGuard/WebView startup.
+        var signatureTimestamp: SignatureTimestampResult? = null
+        var poTokenLoaded = false
+        var poToken: PoTokenResult? = null
+
+        val candidates = streamClientFailures.filterFailed(videoId, adaptiveVideoClients) { it.first.clientName }
+        var lastFailure: Throwable? = null
+
+        for ((client, apiOrigin) in candidates) {
+            val disabledClientName = if (client.clientName == "TVHTML5_SIMPLY") "TVHTML5" else client.clientName
+            if (disabledClientName in disabledStreamClients) continue
+            if (client.loginRequired && !isLoggedIn) continue
+            if (contentHints.isExplicit == true && !client.loginSupported && client != YouTubeClient.VISIONOS) continue
+
+            if (client.useWebPoTokens && !poTokenLoaded) {
+                poTokenLoaded = true
+                if (sessionId != null) {
+                    runCatching {
+                        poToken = poTokenGenerator.getWebClientPoToken(videoId, sessionId)
+                    }.onFailure { Timber.tag(TAG).w(it, "MV video stream: PoToken generation failed") }
+                }
+            }
+            if (client.requirePoToken && poToken == null) continue
+
+            if (client.useSignatureTimestamp && signatureTimestamp == null) {
+                signatureTimestamp = getSignatureTimestampOrNull(videoId)
+            }
+
+            val clientPoToken = if (client.useWebPoTokens) poToken?.playerRequestPoToken else null
+            val clientSigTimestamp = if (client.useSignatureTimestamp) signatureTimestamp?.timestamp else null
+
+            val response = YouTube.player(
+                videoId = videoId,
+                client = client,
+                signatureTimestamp = clientSigTimestamp,
+                poToken = clientPoToken,
+                apiOrigin = apiOrigin,
+            ).onFailure {
+                Timber.tag(TAG).w(it, "MV video stream: ${client.clientName}@$apiOrigin request failed for $videoId")
+            }.getOrNull() ?: continue
+
+            if (response.playabilityStatus.status != "OK") {
+                Timber.tag(TAG).w(
+                    "MV video stream: ${client.clientName}@$apiOrigin status=${response.playabilityStatus.status} " +
+                        "reason=${response.playabilityStatus.reason}",
+                )
+                lastFailure = PlaybackException(
+                    response.playabilityStatus.reason ?: "Video unavailable",
+                    null,
+                    PlaybackException.ERROR_CODE_REMOTE_ERROR,
+                )
+                continue
+            }
+
+            val skipHead = shouldSkipWebRemixValidation(
+                clientName = client.clientName,
+                webRemixPreviouslyFailed = webRemixFailedIds.contains(videoId),
+                musicVideoType = response.videoDetails?.musicVideoType,
+            )
+            val resolved = resolveAdaptiveVideoFromResponse(
+                responseToUse = response,
+                videoId = videoId,
+                targetQuality = targetQuality,
+                client = client,
+                poToken = poToken,
+                skipNewPipe = contentHints.isExplicit == true,
+                validateTail = true,
+                allowHeadFallback = !skipHead,
+            ) ?: continue
+
+            val expiresInSeconds = response.streamingData?.expiresInSeconds ?: continue
+            val audioPlayback =
+                if (audioQuality != null && connectivityManager != null) {
+                    val audioFmt = findFormat(response, audioQuality, connectivityManager)
+                    val audioRawUrl = audioFmt?.let {
+                        findUrlOrNull(it, videoId, response, skipNewPipe = contentHints.isExplicit == true)
+                    }
+                    val audioUrl = audioRawUrl?.let { applyWebClientUrlTransforms(it, client, poToken) }
+                    val audioContentLength = audioFmt?.contentLength
+                    val audioValid = audioFmt != null && audioUrl != null && audioContentLength != null &&
+                        validateTailRangeStatus(audioUrl, audioContentLength, allowHeadFallback = !skipHead)
+                    if (audioValid) {
+                        PlaybackData(
+                            audioConfig = response.playerConfig?.audioConfig,
+                            videoDetails = response.videoDetails,
+                            playbackTracking = response.playbackTracking,
+                            format = audioFmt,
+                            streamUrl = audioUrl,
+                            streamExpiresInSeconds = expiresInSeconds,
+                            streamClient = client.clientName,
+                            videoFormat = resolved.first,
+                            videoStreamUrl = resolved.second,
+                        )
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+
+            return@runCatching VideoStreamData(
+                format = resolved.first,
+                streamUrl = resolved.second,
+                streamExpiresInSeconds = expiresInSeconds,
+                streamClient = "${client.clientName}@${if (apiOrigin == YouTubeClient.ORIGIN_YOUTUBE) "WWW" else "YTM"}",
+                audioPlaybackData = audioPlayback,
+            )
+        }
+
+        throw lastFailure ?: Exception("No adaptive video stream client succeeded")
+    }.onFailure {
+        Timber.tag(TAG).w(it, "MV video stream: resolution failed for $videoId")
+    }
+
+    /**
+     * Picks the best adaptive video-only format for [targetQuality], tuned for low-power car head
+     * units (such as Unisoc UIS7862):
+     * - Strictly avoids AV1 (`av01`) whenever H.264 (`avc1`) or VP9 (`vp9`/`vp09`) is available,
+     *   because UIS7862 lacks AV1 hardware decoding and falls back to heavy CPU software decode.
+     * - Picks the highest available resolution <= [targetQuality.maxHeight]; if every format is
+     *   higher than the target, falls back to the lowest available resolution.
+     * - At the chosen resolution, prefers H.264 > VP9 > others, SDR over HDR, and <= 30fps over
+     *   60fps to halve VPU/memory bandwidth and mobile data usage.
+     */
+    internal fun selectAdaptiveVideoFormat(
         formats: List<PlayerResponse.StreamingData.Format>,
+        targetQuality: MusicVideoQuality,
     ): PlayerResponse.StreamingData.Format? {
-        val muxed = formats.filter { it.mimeType.startsWith("video/") && it.height != null }
-        return muxed.firstOrNull { it.itag == 18 }
-            ?: muxed.minByOrNull { kotlin.math.abs((it.height ?: 0) - 360) }
+        val videoFormats = formats.filter { fmt ->
+            fmt.mimeType.startsWith("video/", ignoreCase = true) &&
+                (fmt.width ?: 0) > 0 &&
+                (fmt.height ?: 0) > 0
+        }
+        if (videoFormats.isEmpty()) return null
+
+        fun isAv1(mimeType: String): Boolean = mimeType.contains("av01", ignoreCase = true)
+
+        fun codecScore(mimeType: String): Int = when {
+            mimeType.contains("avc1", ignoreCase = true) -> 3
+            mimeType.contains("vp9", ignoreCase = true) || mimeType.contains("vp09", ignoreCase = true) -> 2
+            isAv1(mimeType) -> 0
+            else -> 1
+        }
+
+        fun isHdr(mimeType: String): Boolean =
+            mimeType.contains("vp09.02", ignoreCase = true) || mimeType.contains("hev1", ignoreCase = true)
+
+        fun effectiveResolution(fmt: PlayerResponse.StreamingData.Format): Int =
+            minOf(fmt.width ?: 0, fmt.height ?: 0)
+
+        // Prefer hardware-decodable codecs whenever present so AV1 never steals a resolution tier.
+        val hardwareFriendly = videoFormats.filterNot { isAv1(it.mimeType) }.ifEmpty { videoFormats }
+
+        val targetResolution = hardwareFriendly
+            .map(::effectiveResolution)
+            .filter { it <= targetQuality.maxHeight }
+            .maxOrNull()
+            ?: hardwareFriendly.minOf(::effectiveResolution)
+
+        val candidatesAtResolution = hardwareFriendly.filter { effectiveResolution(it) == targetResolution }
+        return candidatesAtResolution.maxWithOrNull(
+            compareBy<PlayerResponse.StreamingData.Format> { codecScore(it.mimeType) }
+                .thenBy { if (isHdr(it.mimeType)) 0 else 1 }
+                .thenBy { if ((it.fps ?: 30) <= 30) 1 else 0 }
+                .thenBy { if (!it.url.isNullOrEmpty()) 1 else 0 }
+                .thenBy { it.bitrate }
+        )
     }
 
     /**
@@ -750,6 +972,37 @@ object YTPlayerUtils {
 
         return format
     }
+    /**
+     * Validates a 1-byte GET range near the end of an adaptive stream so we catch clients
+     * (like unauthenticated iOS / ANDROID_VR) whose URLs pass HEAD/opening bytes but 403 mid-video.
+     * Uses byte-range GET rather than HEAD so WEB_REMIX URLs (which 403 on HEAD) can be checked too.
+     */
+    private fun validateTailRangeStatus(
+        url: String,
+        contentLength: Long?,
+        allowHeadFallback: Boolean = true,
+    ): Boolean {
+        val lastByte = contentLength?.takeIf { it > 1L }?.minus(1L)
+            ?: return if (allowHeadFallback) validateStatus(url) else true
+        return try {
+            val requestBuilder = okhttp3.Request.Builder()
+                .get()
+                .url(url)
+                .header("Range", "bytes=$lastByte-$lastByte")
+            YouTube.cookie?.let { cookie ->
+                requestBuilder.addHeader("Cookie", cookie)
+            }
+            httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                val ok = response.isSuccessful
+                Timber.tag(logTag).d("Video tail-range validation: ${if (ok) "OK" else "FAILED"} (${response.code})")
+                ok
+            }
+        } catch (e: Exception) {
+            Timber.tag(logTag).w(e, "Video tail-range validation threw")
+            false
+        }
+    }
+
     /**
      * Checks if the stream url returns a successful status.
      * If this returns true the url is likely to work.

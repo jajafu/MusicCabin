@@ -105,6 +105,8 @@ import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
 import kotlinx.coroutines.delay
 
+private const val VIDEO_RENDER_TOKEN_THUMBNAIL = "thumbnail"
+
 @Immutable
 data class ThumbnailDimensions(
     val itemWidth: Dp,
@@ -186,6 +188,7 @@ fun Thumbnail(
     isPlayerExpanded: () -> Boolean = { true },
     isLandscape: Boolean = false,
     isListenTogetherGuest: Boolean = false,
+    onOpenFullscreenVideo: () -> Unit = {},
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val context = LocalContext.current
@@ -214,7 +217,10 @@ fun Thumbnail(
     val isVideoSong = musicVideoPlayback && !isTv && mediaMetadata?.isVideoSong == true
     var videoSurfaceEnabled by rememberSaveable(mediaMetadata?.id) { mutableStateOf(true) }
     var videoCropEnabled by rememberSaveable { mutableStateOf(false) }
-    val showVideoSurface = isVideoSong && videoSurfaceEnabled && !hidePlayerThumbnail
+    val isExpanded by remember(isPlayerExpanded) {
+        derivedStateOf { isPlayerExpanded() }
+    }
+    val showVideoSurface = isVideoSong && videoSurfaceEnabled && !hidePlayerThumbnail && isExpanded
     val playerBackground by rememberEnumPreference(PlayerBackgroundStyleKey, PlayerBackgroundStyle.DEFAULT)
 
     var isLifecycleStarted by remember(lifecycleOwner) {
@@ -230,10 +236,14 @@ fun Thumbnail(
 
     val shouldDecodeVideo = showVideoSurface && error == null && isLifecycleStarted
     LaunchedEffect(shouldDecodeVideo, playerConnection) {
-        playerConnection.service.setVideoRenderActive(shouldDecodeVideo)
+        if (shouldDecodeVideo) {
+            playerConnection.service.acquireVideoRender(VIDEO_RENDER_TOKEN_THUMBNAIL)
+        } else {
+            playerConnection.service.releaseVideoRender(VIDEO_RENDER_TOKEN_THUMBNAIL)
+        }
     }
     DisposableEffect(playerConnection) {
-        onDispose { playerConnection.service.setVideoRenderActive(false) }
+        onDispose { playerConnection.service.releaseVideoRender(VIDEO_RENDER_TOKEN_THUMBNAIL) }
     }
 
     val textBackgroundColor = if (playerBackground == PlayerBackgroundStyle.DEFAULT) {
@@ -363,6 +373,7 @@ fun Thumbnail(
                                 videoCropEnabled = videoCropEnabled,
                                 onToggleVideoSurface = { videoSurfaceEnabled = !videoSurfaceEnabled },
                                 onToggleVideoCrop = { videoCropEnabled = !videoCropEnabled },
+                                onOpenFullscreenVideo = onOpenFullscreenVideo,
                             )
                         }
                     }
@@ -449,6 +460,7 @@ private fun ThumbnailItem(
     videoCropEnabled: Boolean,
     onToggleVideoSurface: () -> Unit,
     onToggleVideoCrop: () -> Unit,
+    onOpenFullscreenVideo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val item = carouselItem.mediaItem
@@ -513,11 +525,16 @@ private fun ThumbnailItem(
                     )
                     if (isOnVideoFrame) {
                         VideoOverlayIconButton(
-                            iconRes = if (videoCropEnabled) R.drawable.fullscreen else R.drawable.crop,
+                            iconRes = if (videoCropEnabled) R.drawable.fit_screen else R.drawable.crop,
                             contentDescription = stringResource(
                                 if (videoCropEnabled) R.string.music_video_fit else R.string.music_video_crop
                             ),
                             onClick = onToggleVideoCrop,
+                        )
+                        VideoOverlayIconButton(
+                            iconRes = R.drawable.fullscreen,
+                            contentDescription = stringResource(R.string.music_video_fullscreen),
+                            onClick = onOpenFullscreenVideo,
                         )
                     }
                 }

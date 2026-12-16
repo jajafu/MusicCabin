@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.music.LocalPlayerConnection
+import com.metrolist.music.constants.LyricsS2tEnabledKey
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.di.LyricsHelperEntryPoint
 import com.metrolist.music.lyrics.LyricsEntry
@@ -56,6 +57,7 @@ import com.metrolist.music.ui.component.FontSizeRange
 import com.metrolist.music.ui.component.WordLevelLyrics
 import com.metrolist.music.ui.component.wholeLineWords
 import com.metrolist.music.ui.component.rememberAdaptiveUiScale
+import com.metrolist.music.utils.rememberPreference
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -122,13 +124,13 @@ fun BoxScope.FrameLyricsOverlay(
     textColor: Color = Color.White,
     modifier: Modifier = Modifier,
     uiScale: Float = rememberAdaptiveUiScale(),
-    s2tEnabled: Boolean = false,
     extraHorizontalPadding: androidx.compose.ui.unit.Dp = 0.dp,
     extraBottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
     previewPositionMs: Long? = null,
 ) {
     val connection = LocalPlayerConnection.current ?: return
     val context = LocalContext.current
+    val s2tEnabled by rememberPreference(LyricsS2tEnabledKey, defaultValue = true)
     val lyricsEntity by connection.currentLyrics.collectAsStateWithLifecycle()
     val song by connection.currentSong.collectAsStateWithLifecycle()
     val ready by connection.service.isPlayerReady.collectAsStateWithLifecycle()

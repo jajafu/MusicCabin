@@ -29,6 +29,7 @@ import com.metrolist.music.photo.v2.PHOTO_FRAME_V2_ROUTE
 import com.metrolist.music.photo.v2.PhotoFrameV2Screen
 import com.metrolist.music.constants.DarkModeKey
 import com.metrolist.music.constants.PureBlackKey
+import com.metrolist.music.ui.player.MvKtvScreen
 import com.metrolist.music.ui.screens.artist.ArtistAlbumsScreen
 import com.metrolist.music.ui.screens.artist.ArtistItemsScreen
 import com.metrolist.music.ui.screens.artist.ArtistScreen
@@ -109,6 +110,10 @@ fun NavGraphBuilder.navigationBuilder(
 
     if (BuildConfig.PHOTO_FRAME_V2_AVAILABLE) {
         composable(PHOTO_FRAME_V2_ROUTE) { PhotoFrameV2Screen(navController) }
+    }
+
+    composable(Screens.MV_KTV_ROUTE) {
+        MvKtvScreen(navController)
     }
 
     composable("history") {

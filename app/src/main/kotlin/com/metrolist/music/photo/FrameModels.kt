@@ -1,6 +1,14 @@
 package com.metrolist.music.photo
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import com.metrolist.music.constants.LyricsS2tEnabledKey
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable
 enum class FrameSelectionType { PICKED_PHOTO, FOLDER }
@@ -35,9 +43,38 @@ data class FrameSettings(
     val showClock: Boolean = true,
     val showSongInfo: Boolean = true,
     val showLyrics: Boolean = true,
-    val s2tEnabled: Boolean = true,
 ) {
     internal fun validated() = copy(intervalSeconds = intervalSeconds.takeIf { it in setOf(5, 10, 15, 30, 60) } ?: 10)
+}
+
+internal fun extractLegacyFrameS2tEnabled(settingsJson: String?): Boolean? {
+    if (settingsJson.isNullOrBlank()) return null
+    return runCatching {
+        Json.parseToJsonElement(settingsJson)
+            .jsonObject["s2tEnabled"]
+            ?.jsonPrimitive
+            ?.booleanOrNull
+    }.getOrNull()
+}
+
+/**
+ * One-time migration for users who previously turned off `s2tEnabled` inside Photo Frame's
+ * serialized [FrameSettings] JSON before the toggle was unified into [LyricsS2tEnabledKey].
+ */
+internal suspend fun migrateLegacyFrameS2tIfNeeded(
+    stored: Preferences,
+    rawSettingsJson: String?,
+    preferences: DataStore<Preferences>,
+) {
+    if (stored.contains(LyricsS2tEnabledKey)) return
+    val legacyValue = extractLegacyFrameS2tEnabled(rawSettingsJson) ?: return
+    if (!legacyValue) {
+        preferences.edit { prefs ->
+            if (!prefs.contains(LyricsS2tEnabledKey)) {
+                prefs[LyricsS2tEnabledKey] = false
+            }
+        }
+    }
 }
 
 enum class FrameError { STORAGE, PERMISSION, UNREADABLE, INVALID_IMAGE, MANIFEST }

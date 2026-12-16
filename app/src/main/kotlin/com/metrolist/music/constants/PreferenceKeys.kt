@@ -94,9 +94,20 @@ val EnableLrcLibKey = booleanPreferencesKey("enableLrclib")
 val EnableBetterLyricsKey = booleanPreferencesKey("enableBetterLyrics")
 val EnablePaxsenixKey = booleanPreferencesKey("enablePaxsenix")
 val EnableLyricsPlus = booleanPreferencesKey("enableLyricsPlus")
+val LyricsS2tEnabledKey = booleanPreferencesKey("lyricsS2tEnabled")
 val HideExplicitKey = booleanPreferencesKey("hideExplicit")
 val HideVideoSongsKey = booleanPreferencesKey("hideVideoSongs")
 val MusicVideoPlaybackKey = booleanPreferencesKey("musicVideoPlayback")
+val MusicVideoQualityKey = stringPreferencesKey("musicVideoQuality")
+
+enum class MusicVideoQuality(
+    val maxHeight: Int,
+    val label: String,
+) {
+    P480(480, "480p"),
+    P720(720, "720p"),
+    P1080(1080, "1080p"),
+}
 val HideYoutubeShortsKey = booleanPreferencesKey("hideYoutubeShorts")
 val BlockAiArtistsKey = booleanPreferencesKey("blockAiArtists")
 val HidePodcastsKey = booleanPreferencesKey("hidePodcasts")

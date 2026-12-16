@@ -1891,6 +1891,11 @@ fun BottomSheetPlayer(
                                     isPlayerExpanded = isExpandedProvider,
                                     isLandscape = true,
                                     isListenTogetherGuest = isListenTogetherGuest,
+                                    onOpenFullscreenVideo = {
+                                        navController.navigate(com.metrolist.music.ui.screens.Screens.MV_KTV_ROUTE) {
+                                            launchSingleTop = true
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -1949,6 +1954,11 @@ fun BottomSheetPlayer(
                                     modifier = Modifier.nestedScroll(state.preUpPostDownNestedScrollConnection),
                                     isPlayerExpanded = isExpandedProvider,
                                     isListenTogetherGuest = isListenTogetherGuest,
+                                    onOpenFullscreenVideo = {
+                                        navController.navigate(com.metrolist.music.ui.screens.Screens.MV_KTV_ROUTE) {
+                                            launchSingleTop = true
+                                        }
+                                    },
                                 )
                             }
                         }

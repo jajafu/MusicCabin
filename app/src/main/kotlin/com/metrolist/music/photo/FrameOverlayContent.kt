@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -68,13 +69,17 @@ internal fun FrameOverlayContent(
     clockActive: Boolean,
     showSongInfo: Boolean,
     showLyrics: Boolean,
-    canPreviousPhoto: Boolean,
-    canNextPhoto: Boolean,
-    textColor: Color,
-    onSettings: () -> Unit,
-    onPreviousPhoto: () -> Unit,
-    onNextPhoto: () -> Unit,
+    canPreviousPhoto: Boolean = false,
+    canNextPhoto: Boolean = false,
+    textColor: Color = Color.White,
+    onSettings: () -> Unit = {},
+    onPreviousPhoto: () -> Unit = {},
+    onNextPhoto: () -> Unit = {},
     onSwitchLyrics: () -> Unit,
+    showPhotoNavigation: Boolean = true,
+    showSettingsButton: Boolean = true,
+    onUserInteraction: () -> Unit = {},
+    extraControls: @Composable FlowRowScope.() -> Unit = {},
 ) {
     val connection = LocalPlayerConnection.current
     val metadata = connection?.mediaMetadata?.collectAsStateWithLifecycle()?.value
@@ -206,21 +211,47 @@ internal fun FrameOverlayContent(
                         else -> if (isChinese) R.string.photo_frame_vocal_switch_to_accompaniment_zh_tw else R.string.photo_frame_vocal_switch_to_accompaniment
                     },
                 )
-                FrameIcon(R.drawable.skip_previous, stringResource(R.string.photo_frame_previous), uiScale, enabled = canControl && canPrevious, textColor = textColor) { connection?.seekToPrevious() }
+                FrameIcon(R.drawable.skip_previous, stringResource(R.string.photo_frame_previous), uiScale, enabled = canControl && canPrevious, textColor = textColor) {
+                    onUserInteraction()
+                    connection?.seekToPrevious()
+                }
                 FrameIcon(
                     if (isPlaying) R.drawable.pause else R.drawable.play,
                     stringResource(if (isPlaying) R.string.photo_frame_pause else R.string.photo_frame_play),
                     uiScale,
                     enabled = canControl,
                     textColor = textColor,
-                ) { connection?.togglePlayPause() }
-                FrameIcon(R.drawable.skip_next, stringResource(R.string.photo_frame_next), uiScale, enabled = canControl && canNext, textColor = textColor) { connection?.seekToNext() }
-                FrameIcon(R.drawable.arrow_back, stringResource(R.string.photo_frame_previous_photo), uiScale, enabled = canPreviousPhoto, textColor = textColor, onClick = onPreviousPhoto)
-                FrameIcon(R.drawable.arrow_forward, stringResource(R.string.photo_frame_next_photo), uiScale, enabled = canNextPhoto, textColor = textColor, onClick = onNextPhoto)
+                ) {
+                    onUserInteraction()
+                    connection?.togglePlayPause()
+                }
+                FrameIcon(R.drawable.skip_next, stringResource(R.string.photo_frame_next), uiScale, enabled = canControl && canNext, textColor = textColor) {
+                    onUserInteraction()
+                    connection?.seekToNext()
+                }
+                if (showPhotoNavigation) {
+                    FrameIcon(R.drawable.arrow_back, stringResource(R.string.photo_frame_previous_photo), uiScale, enabled = canPreviousPhoto, textColor = textColor) {
+                        onUserInteraction()
+                        onPreviousPhoto()
+                    }
+                    FrameIcon(R.drawable.arrow_forward, stringResource(R.string.photo_frame_next_photo), uiScale, enabled = canNextPhoto, textColor = textColor) {
+                        onUserInteraction()
+                        onNextPhoto()
+                    }
+                }
                 if (showLyrics) {
-                    FrameIcon(R.drawable.lyrics, stringResource(R.string.switch_lyrics_source), uiScale, enabled = canControl, textColor = textColor, onClick = onSwitchLyrics)
-                    FrameIcon(R.drawable.remove, stringResource(R.string.lyrics_offset_decrease), uiScale, enabled = canAdjustOffset, textColor = textColor, onClick = { adjustLyricsOffset(-50) })
-                    FrameIcon(R.drawable.add, stringResource(R.string.lyrics_offset_increase), uiScale, enabled = canAdjustOffset, textColor = textColor, onClick = { adjustLyricsOffset(50) })
+                    FrameIcon(R.drawable.lyrics, stringResource(R.string.switch_lyrics_source), uiScale, enabled = canControl, textColor = textColor) {
+                        onUserInteraction()
+                        onSwitchLyrics()
+                    }
+                    FrameIcon(R.drawable.remove, stringResource(R.string.lyrics_offset_decrease), uiScale, enabled = canAdjustOffset, textColor = textColor) {
+                        onUserInteraction()
+                        adjustLyricsOffset(-50)
+                    }
+                    FrameIcon(R.drawable.add, stringResource(R.string.lyrics_offset_increase), uiScale, enabled = canAdjustOffset, textColor = textColor) {
+                        onUserInteraction()
+                        adjustLyricsOffset(50)
+                    }
                 }
                 FrameIcon(
                     icon = if (vocalReduction) R.drawable.mic_off else R.drawable.mic,
@@ -230,6 +261,7 @@ internal fun FrameOverlayContent(
                     active = vocalReduction && !isCasting,
                     textColor = textColor,
                     onClick = {
+                        onUserInteraction()
                         val next = VocalReductionController.toggle()
                         vocalFeedbackText = when {
                             next && isMonoInput -> vocalMonoHint
@@ -239,8 +271,14 @@ internal fun FrameOverlayContent(
                         vocalFeedbackTick++
                     },
                 )
-                // Photo selection already lives in the in-frame settings sheet; no shortcut here.
-                FrameIcon(R.drawable.settings, stringResource(R.string.photo_frame_settings), uiScale, textColor = textColor, onClick = onSettings)
+                extraControls()
+                if (showSettingsButton) {
+                    // Photo selection already lives in the in-frame settings sheet; no shortcut here.
+                    FrameIcon(R.drawable.settings, stringResource(R.string.photo_frame_settings), uiScale, textColor = textColor) {
+                        onUserInteraction()
+                        onSettings()
+                    }
+                }
             }
         }
         val signed = if (offsetPreviewMs > 0) "+$offsetPreviewMs" else "$offsetPreviewMs"
@@ -304,7 +342,7 @@ private fun FrameClock(active: Boolean, uiScale: Float, textColor: Color, shadow
 }
 
 @Composable
-private fun FrameIcon(
+internal fun FrameIcon(
     icon: Int,
     label: String,
     uiScale: Float,

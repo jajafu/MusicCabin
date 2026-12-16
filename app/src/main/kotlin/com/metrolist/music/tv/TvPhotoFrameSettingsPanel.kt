@@ -49,6 +49,7 @@ import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.constants.AdaptiveScaleMaxKey
 import com.metrolist.music.constants.AutoOpenPhotoFrameKey
+import com.metrolist.music.constants.LyricsS2tEnabledKey
 import com.metrolist.music.photo.FramePhotoQrCode
 import com.metrolist.music.photo.FramePhotoReceiver
 import com.metrolist.music.playback.audio.VocalReductionController
@@ -91,6 +92,10 @@ internal fun TvPhotoFrameSettingsPanel(
     val (autoOpenPhotoFrame, onAutoOpenPhotoFrameChange) = rememberPreference(
         AutoOpenPhotoFrameKey,
         defaultValue = false,
+    )
+    val (lyricsS2tEnabled, onLyricsS2tEnabledChange) = rememberPreference(
+        LyricsS2tEnabledKey,
+        defaultValue = true,
     )
     val vocalReduction by VocalReductionController.enabled.collectAsStateWithLifecycle()
     val isMonoInput by VocalReductionController.monoInput.collectAsStateWithLifecycle()
@@ -336,8 +341,8 @@ internal fun TvPhotoFrameSettingsPanel(
                                 item { SettingsToggle(stringResource(R.string.photo_frame_lyrics), state.settings.showLyrics, !busy) {
                                     viewModel.updateSettings(state.settings.copy(showLyrics = !state.settings.showLyrics))
                                 } }
-                                item { SettingsToggle(tvLocalizedString(R.string.photo_frame_s2t, R.string.photo_frame_s2t_zh_tw), state.settings.s2tEnabled, !busy) {
-                                    viewModel.updateSettings(state.settings.copy(s2tEnabled = !state.settings.s2tEnabled))
+                                item { SettingsToggle(tvLocalizedString(R.string.photo_frame_s2t, R.string.photo_frame_s2t_zh_tw), lyricsS2tEnabled, !busy) {
+                                    onLyricsS2tEnabledChange(!lyricsS2tEnabled)
                                 } }
                                 item {
                                     SettingsToggle(
