@@ -140,17 +140,15 @@ fun MvKtvScreen(navController: NavHostController) {
     val isVideoSong = musicVideoPlayback && metadata?.isVideoSong == true
     val shouldDecodeVideo = isVideoSong && error == null && foreground
 
-    LaunchedEffect(shouldDecodeVideo, playerConnection) {
-        val service = playerConnection?.service ?: return@LaunchedEffect
-        if (shouldDecodeVideo) {
+    DisposableEffect(shouldDecodeVideo, playerConnection) {
+        val service = playerConnection?.service
+        if (shouldDecodeVideo && service != null) {
             service.acquireVideoRender(VIDEO_RENDER_TOKEN_MV_KTV)
-        } else {
-            service.releaseVideoRender(VIDEO_RENDER_TOKEN_MV_KTV)
         }
-    }
-    DisposableEffect(playerConnection) {
         onDispose {
-            playerConnection?.service?.releaseVideoRender(VIDEO_RENDER_TOKEN_MV_KTV)
+            if (shouldDecodeVideo) {
+                service?.releaseVideoRender(VIDEO_RENDER_TOKEN_MV_KTV)
+            }
         }
     }
 

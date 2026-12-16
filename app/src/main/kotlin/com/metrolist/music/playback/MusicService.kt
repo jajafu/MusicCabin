@@ -61,7 +61,6 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
@@ -567,6 +566,10 @@ class MusicService :
     private var cachedMusicVideoQuality: MusicVideoQuality = MusicVideoQuality.P480
     // Active foreground UI surfaces rendering video frames (e.g. Thumbnail vs. MvKtvScreen).
     private val videoRenderTokens = VideoRenderTokenRegistry()
+    // Short grace window before disabling the video track when the last render token releases so
+    // screen handoffs (e.g. Thumbnail <-> MvKtvScreen) reuse the live MediaCodec and video buffer.
+    @Volatile
+    private var videoRenderDisableJob: Job? = null
     val currentVideoQualityLabel = MutableStateFlow<String?>(null)
     @Volatile
     private var cachedAudioOffload = false
@@ -1611,15 +1614,7 @@ class MusicService :
                         useAudioTrackPlaybackParams,
                     )
                 )
-                .setLoadControl(
-                    // Start playback once ~750ms is buffered (media3's default is 1000ms) so first
-                    // audio is audible a touch sooner. min/max/after-rebuffer match the media3 1.x
-                    // defaults (50s / 50s / 2000ms) so buffering and post-stall recovery are unchanged.
-                    DefaultLoadControl
-                        .Builder()
-                        .setBufferDurationsMs(50_000, 50_000, 750, 2_000)
-                        .build(),
-                )
+                .setLoadControl(createMusicCabinLoadControl())
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .setAudioAttributes(
@@ -1644,7 +1639,7 @@ class MusicService :
         val offload = effectivePrefs?.get(AudioOffload) ?: false
         val crossfade = effectivePrefs?.get(CrossfadeEnabledKey) ?: false
         player.setOffloadEnabled(if (crossfade || vocalReductionEnabled) false else offload)
-        player.setVideoTrackEnabled(videoRenderTokens.isActive() && cachedMusicVideoPlayback && !isAndroidTv(this))
+        player.setVideoTrackEnabled(isVideoRenderEffectivelyActive() && cachedMusicVideoPlayback && !isAndroidTv(this))
         player.skipSilenceEnabled = skipSilence
         player.addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
 
@@ -4658,7 +4653,7 @@ class MusicService :
      * or incoming track, preventing UIS7862 dual-decoder contention and post-swap MV rebuffering.
      */
     private fun shouldSkipCrossfadeForActiveMusicVideo(): Boolean {
-        if (!cachedMusicVideoPlayback || isAndroidTv(this) || !videoRenderTokens.isActive()) return false
+        if (!cachedMusicVideoPlayback || isAndroidTv(this) || !isVideoRenderEffectivelyActive()) return false
         return isCurrentItemVideoSong() || isNextItemVideoSong()
     }
 
@@ -4682,34 +4677,63 @@ class MusicService :
     private suspend fun hideVideoSongsForQueue(): Boolean =
         dataStore.shouldHideVideoSongsInApp()
 
+    private fun isVideoRenderEffectivelyActive(): Boolean =
+        videoRenderTokens.isActive() || videoRenderDisableJob?.isActive == true
+
+    private fun cancelPendingVideoRenderDisable() {
+        videoRenderDisableJob?.cancel()
+        videoRenderDisableJob = null
+    }
+
+    private fun scheduleVideoRenderDisableIfIdle() {
+        if (videoRenderTokens.isActive()) {
+            cancelPendingVideoRenderDisable()
+            applyVideoTrackSelection()
+            return
+        }
+        if (videoRenderDisableJob?.isActive == true) return
+        videoRenderDisableJob = scope.launch(Dispatchers.Main.immediate) {
+            delay(VIDEO_RENDER_RELEASE_DEBOUNCE_MS)
+            videoRenderDisableJob = null
+            if (!videoRenderTokens.isActive()) {
+                applyVideoTrackSelection()
+            }
+        }
+    }
+
     fun setVideoRenderActive(active: Boolean) {
-        val wasActive = videoRenderTokens.isActive()
-        val nowActive = videoRenderTokens.setLegacyActive(active)
-        applyVideoTrackSelection()
-        if (!wasActive && nowActive) {
-            ensureCurrentVideoSourceAttachedIfNeeded()
+        if (active) {
+            cancelPendingVideoRenderDisable()
+            val nowActive = videoRenderTokens.setLegacyActive(true)
+            applyVideoTrackSelection()
+            if (nowActive) {
+                ensureCurrentVideoSourceAttachedIfNeeded()
+            }
+        } else {
+            videoRenderTokens.setLegacyActive(false)
+            scheduleVideoRenderDisableIfIdle()
         }
     }
 
     fun acquireVideoRender(token: String) {
-        val wasActive = videoRenderTokens.isActive()
+        cancelPendingVideoRenderDisable()
         val nowActive = videoRenderTokens.acquire(token)
         applyVideoTrackSelection()
-        if (!wasActive && nowActive) {
+        if (nowActive) {
             ensureCurrentVideoSourceAttachedIfNeeded()
         }
     }
 
     fun releaseVideoRender(token: String) {
         videoRenderTokens.release(token)
-        applyVideoTrackSelection()
+        scheduleVideoRenderDisableIfIdle()
     }
 
     private fun desiredVideoStateFor(
         mediaItem: MediaItem,
         allowVideo: Boolean,
     ): AttachedVideoState {
-        if (!allowVideo || !cachedMusicVideoPlayback || isAndroidTv(this) || !videoRenderTokens.isActive()) {
+        if (!allowVideo || !cachedMusicVideoPlayback || isAndroidTv(this) || !isVideoRenderEffectivelyActive()) {
             return AttachedVideoState(attached = false)
         }
         val mediaId = mediaItem.mediaId
@@ -4757,7 +4781,7 @@ class MusicService :
     }
 
     private fun applyVideoTrackSelection() {
-        val enableVideo = videoRenderTokens.isActive() && cachedMusicVideoPlayback && !isAndroidTv(this)
+        val enableVideo = isVideoRenderEffectivelyActive() && cachedMusicVideoPlayback && !isAndroidTv(this)
         runCatching { player }.getOrNull()?.setVideoTrackEnabled(enableVideo)
         // Never spin up a second hardware video decoder on secondaryPlayer during crossfade.
         secondaryPlayer?.setVideoTrackEnabled(false)
@@ -4989,9 +5013,10 @@ class MusicService :
                     if (currentMediaMetadata.value?.id == mediaId || lastTransitionedMediaId == mediaId) {
                         currentVideoQualityLabel.value = cached.qualityLabel
                     }
-                    return@withLock dataSpec
-                        .withUri(cached.url.toUri())
-                        .subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                    // Do not truncate to CHUNK_LENGTH on a non-cached ProgressiveMediaPeriod:
+                    // capping length to 512 KB triggers EOFException mid-frame on every chunk,
+                    // throttling video via 1 s error backoff and bypassing DefaultLoadControl.
+                    return@withLock dataSpec.withUri(cached.url.toUri())
                 }
 
                 if (!isNetworkAvailable() ||
@@ -5031,9 +5056,7 @@ class MusicService :
                     if (currentMediaMetadata.value?.id == mediaId || lastTransitionedMediaId == mediaId) {
                         currentVideoQualityLabel.value = qualityLabel
                     }
-                    return@withLock dataSpec
-                        .withUri(videoData.streamUrl.toUri())
-                        .subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                    return@withLock dataSpec.withUri(videoData.streamUrl.toUri())
                 }
 
                 videoResolutionFailureCache[mediaId] =
@@ -5096,7 +5119,7 @@ class MusicService :
 
                 val requestedVideoQuality =
                     if (mediaId == activeVideoTargetMediaId &&
-                        videoRenderTokens.isActive() &&
+                        isVideoRenderEffectivelyActive() &&
                         isVideoMediaId(mediaId) &&
                         mediaId !in videoAudioFallbackMediaIds &&
                         isNetworkAvailable()
@@ -5564,6 +5587,7 @@ class MusicService :
         if (cachedPreference(PersistentQueueKey, true)) {
             saveQueueToDisk()
         }
+        cancelPendingVideoRenderDisable()
         screenOffHandler.removeCallbacks(screenOffTimeout)
         screenOffHandler.removeCallbacks(pauseTimeout)
         if (DiscordRpcManager.isReady()) {
@@ -6349,6 +6373,7 @@ class MusicService :
 
         private const val MAX_GAIN_MB = 300 // Maximum gain in millibels (3 dB)
         private const val MIN_GAIN_MB = -1500 // Minimum gain in millibels (-15 dB)
+        private const val VIDEO_RENDER_RELEASE_DEBOUNCE_MS = 350L
 
         private const val TAG = "MusicService"
 

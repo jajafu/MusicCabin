@@ -235,15 +235,15 @@ fun Thumbnail(
     }
 
     val shouldDecodeVideo = showVideoSurface && error == null && isLifecycleStarted
-    LaunchedEffect(shouldDecodeVideo, playerConnection) {
+    DisposableEffect(shouldDecodeVideo, playerConnection) {
         if (shouldDecodeVideo) {
             playerConnection.service.acquireVideoRender(VIDEO_RENDER_TOKEN_THUMBNAIL)
-        } else {
-            playerConnection.service.releaseVideoRender(VIDEO_RENDER_TOKEN_THUMBNAIL)
         }
-    }
-    DisposableEffect(playerConnection) {
-        onDispose { playerConnection.service.releaseVideoRender(VIDEO_RENDER_TOKEN_THUMBNAIL) }
+        onDispose {
+            if (shouldDecodeVideo) {
+                playerConnection.service.releaseVideoRender(VIDEO_RENDER_TOKEN_THUMBNAIL)
+            }
+        }
     }
 
     val textBackgroundColor = if (playerBackground == PlayerBackgroundStyle.DEFAULT) {

@@ -1,16 +1,122 @@
 package com.metrolist.music.playback
 
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.source.WrappingMediaSource
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 
+internal const val MUSIC_CABIN_MIN_BUFFER_MS = 15_000
+internal const val MUSIC_CABIN_MAX_BUFFER_MS = 50_000
+internal const val MUSIC_CABIN_BUFFER_FOR_PLAYBACK_MS = 750
+internal const val MUSIC_CABIN_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
+internal const val MUSIC_CABIN_TARGET_BUFFER_BYTES = 48 * 1024 * 1024
+
+/**
+ * Builds the player's [DefaultLoadControl] tuned for both audio-only and merged adaptive MV
+ * (`MergingMediaSource`) playback.
+ *
+ * MusicCabin stores bare YouTube video IDs (no URL scheme) as `MediaItem.localConfiguration.uri`
+ * and resolves HTTPS URLs lazily via `ResolvingDataSource`. Media3 1.10+ classifies schemeless
+ * URIs as local playback, shrinking its default video buffer budget to 18.75 MiB. With
+ * `prioritizeTimeOverSizeThresholds = false`, a fast 720p/1080p video track can fill that byte
+ * cap while the merged audio track pauses at a chunk boundary, deadlocking `shouldContinueLoading`
+ * and thrashing `STATE_BUFFERING` ↔ `STATE_READY` indefinitely.
+ *
+ * Prioritizing the 15 s minimum time threshold guarantees the lagging track is never starved by
+ * the byte cap, while the explicit 48 MiB target still bounds RAM usage between 15 s and 50 s
+ * on low-memory car head units.
+ *
+ * These video thresholds apply only while a video track is selected. Audio-only playback keeps
+ * loading up to [MUSIC_CABIN_MAX_BUFFER_MS], matching the previous 50 s / 50 s configuration so
+ * songs keep a long read-ahead buffer through tunnels and weak signal areas.
+ */
+@UnstableApi
+internal fun createMusicCabinLoadControl(): LoadControl =
+    MusicCabinLoadControl(
+        DefaultLoadControl
+            .Builder()
+            .setBufferDurationsMs(
+                MUSIC_CABIN_MIN_BUFFER_MS,
+                MUSIC_CABIN_MAX_BUFFER_MS,
+                MUSIC_CABIN_BUFFER_FOR_PLAYBACK_MS,
+                MUSIC_CABIN_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            )
+            .setTargetBufferBytes(MUSIC_CABIN_TARGET_BUFFER_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build(),
+    )
+
+@UnstableApi
+internal class MusicCabinLoadControl(
+    private val delegate: DefaultLoadControl,
+) : LoadControl {
+    private val videoSelectedPlayers = ConcurrentHashMap.newKeySet<PlayerId>()
+
+    override fun onTracksSelected(
+        parameters: LoadControl.Parameters,
+        trackGroups: TrackGroupArray,
+        trackSelections: Array<out ExoTrackSelection?>,
+    ) {
+        if (trackSelections.any { it?.trackGroup?.type == C.TRACK_TYPE_VIDEO }) {
+            videoSelectedPlayers.add(parameters.playerId)
+        } else {
+            videoSelectedPlayers.remove(parameters.playerId)
+        }
+        delegate.onTracksSelected(parameters, trackGroups, trackSelections)
+    }
+
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+        val continueLoading = delegate.shouldContinueLoading(parameters)
+        if (continueLoading || parameters.playerId in videoSelectedPlayers) return continueLoading
+        // Audio-only: keep the previous 50 s read-ahead instead of the 15 s MV refill floor.
+        return parameters.bufferedDurationUs < MUSIC_CABIN_MAX_BUFFER_MS * 1_000L &&
+            delegate.getAllocator(parameters.playerId).totalBytesAllocated < MUSIC_CABIN_TARGET_BUFFER_BYTES
+    }
+
+    override fun onPrepared(playerId: PlayerId) = delegate.onPrepared(playerId)
+
+    override fun onStopped(playerId: PlayerId) {
+        videoSelectedPlayers.remove(playerId)
+        delegate.onStopped(playerId)
+    }
+
+    override fun onReleased(playerId: PlayerId) {
+        videoSelectedPlayers.remove(playerId)
+        delegate.onReleased(playerId)
+    }
+
+    override fun getAllocator(playerId: PlayerId): Allocator = delegate.getAllocator(playerId)
+
+    override fun getBackBufferDurationUs(playerId: PlayerId): Long = delegate.getBackBufferDurationUs(playerId)
+
+    override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean =
+        delegate.retainBackBufferFromKeyframe(playerId)
+
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
+        delegate.shouldStartPlayback(parameters)
+
+    override fun shouldContinuePreloading(
+        playerId: PlayerId,
+        timeline: Timeline,
+        mediaPeriodId: MediaSource.MediaPeriodId,
+        bufferedDurationUs: Long,
+    ): Boolean = delegate.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
+}
 /**
  * Thrown exclusively by the adaptive MV video ResolvingDataSource so [isVideoTrackError]
  * can distinguish video-track resolution failures from audio-track I/O errors.

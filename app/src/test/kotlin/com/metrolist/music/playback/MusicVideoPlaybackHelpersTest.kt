@@ -1,18 +1,27 @@
 package com.metrolist.music.playback
 
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.source.BaseMediaSource
 import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.SinglePeriodTimeline
+import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.trackselection.FixedTrackSelection
 import androidx.media3.exoplayer.upstream.Allocator
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -214,5 +223,140 @@ class MusicVideoPlaybackHelpersTest {
         )
         assertTrue(isVideoTrackError(videoInitErr, "#video"))
         assertFalse(isVideoTrackError(audioInitErr, "#video"))
+    }
+
+    @Test
+    fun musicCabinLoadControl_neverDeadlocksWhenByteCapReachedWithLowBufferedDuration() {
+        val loadControl = createMusicCabinLoadControl()
+        val playerId = PlayerId("mv-test")
+        loadControl.onPrepared(playerId)
+
+        // Schemeless video ID URI (same as MusicCabin's ResolvingDataSource MediaItems), which
+        // Media3 1.10+ classifies as local playback internally.
+        val item = testMediaItem("qN4ooNx77u0")
+        val timeline = SinglePeriodTimeline(
+            /* durationUs = */ 341_000_000L,
+            /* isSeekable = */ true,
+            /* isDynamic = */ false,
+            /* useLiveConfiguration = */ false,
+            /* manifest = */ null,
+            /* mediaItem = */ item,
+        )
+        val periodUid = timeline.getUidOfPeriod(0)
+        val periodId = MediaSource.MediaPeriodId(periodUid)
+        val videoGroup = TrackGroup(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build())
+
+        loadControl.onTracksSelected(
+            LoadControl.Parameters(
+                playerId,
+                timeline,
+                periodId,
+                /* playbackPositionUs = */ 0L,
+                /* bufferedDurationUs = */ 0L,
+                /* playbackSpeed = */ 1f,
+                /* playWhenReady = */ true,
+                /* rebuffering = */ false,
+                /* targetLiveOffsetUs = */ C.TIME_UNSET,
+                /* lastRebufferRealtimeMs = */ C.TIME_UNSET,
+            ),
+            TrackGroupArray(videoGroup),
+            arrayOf<ExoTrackSelection?>(FixedTrackSelection(videoGroup, 0)),
+        )
+
+        // Exhaust the entire 48 MiB target buffer (simulating a fast 720p/1080p video track
+        // filling the allocator while the merged audio track pauses at a chunk boundary).
+        val allocator = loadControl.getAllocator(playerId)
+        val chunkCount = MUSIC_CABIN_TARGET_BUFFER_BYTES / allocator.individualAllocationLength + 2
+        val allocations = List(chunkCount) { allocator.allocate() }
+
+        try {
+            val starvedParams = LoadControl.Parameters(
+                playerId,
+                timeline,
+                periodId,
+                /* playbackPositionUs = */ 187_655_000L,
+                /* bufferedDurationUs = */ 0L,
+                /* playbackSpeed = */ 1f,
+                /* playWhenReady = */ true,
+                /* rebuffering = */ true,
+                /* targetLiveOffsetUs = */ C.TIME_UNSET,
+                /* lastRebufferRealtimeMs = */ C.TIME_UNSET,
+            )
+            // Must keep loading so the lagging track in MergingMediaSource can catch up,
+            // and must NOT falsely enter STATE_READY with 0 ms buffered.
+            assertTrue(loadControl.shouldContinueLoading(starvedParams))
+            assertFalse(loadControl.shouldStartPlayback(starvedParams))
+
+            // Once buffered duration exceeds the 15 s minimum floor while at byte cap, stop loading
+            // to keep memory bounded on low-RAM head units.
+            val healthyParams = LoadControl.Parameters(
+                playerId,
+                timeline,
+                periodId,
+                /* playbackPositionUs = */ 187_655_000L,
+                /* bufferedDurationUs = */ (MUSIC_CABIN_MIN_BUFFER_MS + 1_000L) * 1_000L,
+                /* playbackSpeed = */ 1f,
+                /* playWhenReady = */ true,
+                /* rebuffering = */ false,
+                /* targetLiveOffsetUs = */ C.TIME_UNSET,
+                /* lastRebufferRealtimeMs = */ C.TIME_UNSET,
+            )
+            assertFalse(loadControl.shouldContinueLoading(healthyParams))
+            assertTrue(loadControl.shouldStartPlayback(healthyParams))
+        } finally {
+            allocations.forEach { allocator.release(it) }
+            loadControl.onReleased(playerId)
+        }
+    }
+
+    @Test
+    fun musicCabinLoadControl_keepsLongReadAheadForAudioOnlyButShortFloorForVideo() {
+        val loadControl = createMusicCabinLoadControl()
+        val audioPlayer = PlayerId("audio-test")
+        val videoPlayer = PlayerId("video-test")
+        loadControl.onPrepared(audioPlayer)
+        loadControl.onPrepared(videoPlayer)
+        val timeline = SinglePeriodTimeline(
+            /* durationUs = */ 341_000_000L,
+            /* isSeekable = */ true,
+            /* isDynamic = */ false,
+            /* useLiveConfiguration = */ false,
+            /* manifest = */ null,
+            /* mediaItem = */ testMediaItem("qN4ooNx77u0"),
+        )
+        val periodId = MediaSource.MediaPeriodId(timeline.getUidOfPeriod(0))
+        fun params(playerId: PlayerId, bufferedMs: Long) = LoadControl.Parameters(
+            playerId,
+            timeline,
+            periodId,
+            /* playbackPositionUs = */ 0L,
+            /* bufferedDurationUs = */ bufferedMs * 1_000L,
+            /* playbackSpeed = */ 1f,
+            /* playWhenReady = */ true,
+            /* rebuffering = */ false,
+            /* targetLiveOffsetUs = */ C.TIME_UNSET,
+            /* lastRebufferRealtimeMs = */ C.TIME_UNSET,
+        )
+        val videoGroup = TrackGroup(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build())
+
+        try {
+            loadControl.onTracksSelected(params(audioPlayer, 0L), TrackGroupArray.EMPTY, emptyArray())
+            loadControl.onTracksSelected(
+                params(videoPlayer, 0L),
+                TrackGroupArray(videoGroup),
+                arrayOf<ExoTrackSelection?>(FixedTrackSelection(videoGroup, 0)),
+            )
+
+            // Audio-only keeps reading ahead until the 50 s maximum.
+            assertTrue(loadControl.shouldContinueLoading(params(audioPlayer, 30_000L)))
+            assertFalse(loadControl.shouldContinueLoading(params(audioPlayer, MUSIC_CABIN_MAX_BUFFER_MS + 1_000L)))
+
+            // MV only refills once the buffer drops below the 15 s floor.
+            assertFalse(loadControl.shouldContinueLoading(params(videoPlayer, 30_000L)))
+            assertTrue(loadControl.shouldContinueLoading(params(videoPlayer, MUSIC_CABIN_MIN_BUFFER_MS - 1_000L)))
+        } finally {
+            loadControl.onReleased(audioPlayer)
+            loadControl.onReleased(videoPlayer)
+        }
     }
 }

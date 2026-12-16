@@ -4,6 +4,22 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.21
+
+### 中文
+
+- 修復 MV 播放（特別是 720p／1080p 與全螢幕 MV KTV）播到中段突然卡死、必須切換全螢幕／非全螢幕才能繼續播放的問題：
+  - 修正自適應視訊串流（`createVideoDataSourceFactory`）將未經 `CacheDataSource` 的 `DataSpec` 強制截斷為 `512 KB`（`CHUNK_LENGTH`）的問題：該截斷會導致 `FragmentedMp4Extractor` 每讀 512 KB 就在影格中間觸發 `EOFException`、強制進入 1 秒錯誤退避（頻寬被鎖死在 ~500 KB/s）且繞過 `DefaultLoadControl` 持續超載視訊緩衝。移除多餘的 `subrange` 截斷後，視訊得以單一連續串流全速載入並正確受 `DefaultLoadControl` 節流。
+  - 修正 Media3 1.10 將無 URL scheme 的 `MediaItem`（僅含影片 ID）誤判為本地檔案而把視訊緩衝上限縮減至 18.75 MiB，導致 `MergingMediaSource` 在視訊軌吃滿緩衝時餓死音訊軌並陷入 `DefaultLoadControl` 死鎖與 `BUFFERING ↔ READY` 震盪的問題；改為明確設定 `48 MiB` 目標緩衝、`15s` 最低時間緩衝優先（`prioritizeTimeOverSizeThresholds = true`）與 `50s` 上限，兼顧防死鎖與車機記憶體控制；此設定只在播放 MV 影片時生效，純音樂播放仍維持原本約 `50s` 的預先緩衝，避免在隧道或訊號差的地方斷音。
+  - 修正進出全螢幕 MV KTV 時因 `LaunchedEffect` 與 `DisposableEffect.onDispose` 時序差造成 `videoRenderTokens` 瞬間歸零、強制重建 `MediaCodec` 並清空所有已緩衝視訊的問題：改以 `DisposableEffect` 同步管理 token，並於 `MusicService` 加入 `350ms` 釋放防抖，讓全螢幕與非全螢幕切換可無縫延續原有解碼器與緩衝進度；版本 code 347，無資料庫 schema 變更。
+
+### English
+
+- Fixed MV playback (especially at 720p/1080p and in Fullscreen MV KTV) freezing mid-song until toggling between fullscreen and non-fullscreen:
+  - Fixed `createVideoDataSourceFactory()` artificially truncating every non-cached video `DataSpec` to `512 KB` (`CHUNK_LENGTH`), which caused `FragmentedMp4Extractor` to throw `EOFException` mid-sample on every 512 KB boundary, stall for 1 second per chunk on ExoPlayer's error-retry backoff (capping throughput at ~500 KB/s), and bypass `DefaultLoadControl`'s 1 MB check interval so video buffered unchecked past memory limits. Removing the artificial `subrange` allows continuous streaming at full bandwidth under normal `DefaultLoadControl` pacing.
+  - Fixed a `DefaultLoadControl` buffer deadlock in `MergingMediaSource` where Media3 1.10 misclassified schemeless video-ID `MediaItem` URIs as local playback and shrank the video buffer budget to 18.75 MiB, allowing a fast video track to exhaust the allocator, starve the audio track at chunk boundaries, and thrash `STATE_BUFFERING ↔ STATE_READY`; configured `createMusicCabinLoadControl()` with an explicit 48 MiB target, `15s` minimum / `50s` maximum buffer durations, and `prioritizeTimeOverSizeThresholds = true` so lagging tracks can never deadlock while RAM stays bounded on car head units. These thresholds apply only while a video track is selected; audio-only playback keeps its previous `50s` read-ahead buffer for tunnels and weak-signal areas.
+  - Fixed the render-token handoff gap when entering or exiting Fullscreen MV KTV (where `DisposableEffect.onDispose` released the outgoing token before the incoming screen's `LaunchedEffect` acquired its token, tearing down `MediaCodec` and wiping the video buffer on every toggle) by switching both `Thumbnail` and `MvKtvScreen` to synchronous `DisposableEffect` token ownership and adding a `350ms` release debounce in `MusicService`; version code 347, no database schema change.
+
 ## 13.8.20
 
 ### 中文
