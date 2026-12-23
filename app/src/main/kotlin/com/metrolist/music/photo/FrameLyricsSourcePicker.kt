@@ -88,8 +88,7 @@ fun FrameLyricsSourcePicker(
     metadata: MediaMetadata,
     onDismiss: () -> Unit,
     onPickLyric: () -> Unit = {},
-    showLyrics: Boolean? = null,
-    onToggleShowLyrics: (() -> Unit)? = null,
+    onHideLyrics: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val connection = LocalPlayerConnection.current
@@ -197,18 +196,11 @@ fun FrameLyricsSourcePicker(
         },
     ) {
         item {
-            val showLyricsToggle = showLyrics != null && onToggleShowLyrics != null
-            val toggleLyricsLabel = if (showLyrics == true) {
-                tvLocalizedString(
-                    R.string.photo_frame_hide_lyrics_action,
-                    R.string.photo_frame_hide_lyrics_action_zh_tw,
-                )
-            } else {
-                tvLocalizedString(
-                    R.string.photo_frame_show_lyrics_action,
-                    R.string.photo_frame_show_lyrics_action_zh_tw,
-                )
-            }
+            val showHideLyricsButton = onHideLyrics != null
+            val hideLyricsLabel = tvLocalizedString(
+                R.string.photo_frame_hide_lyrics_action,
+                R.string.photo_frame_hide_lyrics_action_zh_tw,
+            )
             val adjustButton: @Composable () -> Unit = {
                 Button(
                     onClick = { showAdjust = true },
@@ -217,13 +209,17 @@ fun FrameLyricsSourcePicker(
                     Text(stringResource(R.string.adjust_lyrics_search), maxLines = 1, softWrap = false)
                 }
             }
-            val lyricsToggleButton: @Composable () -> Unit = {
-                if (showLyricsToggle) {
+            val hideLyricsButton: @Composable () -> Unit = {
+                if (showHideLyricsButton) {
                     OutlinedButton(
-                        onClick = onToggleShowLyrics,
+                        onClick = {
+                            searchJob?.cancel()
+                            onHideLyrics()
+                            onDismiss()
+                        },
                         modifier = Modifier.heightIn(min = 48.dp).tvPickerFocus(),
                     ) {
-                        Text(toggleLyricsLabel, maxLines = 1, softWrap = false)
+                        Text(hideLyricsLabel, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -233,7 +229,7 @@ fun FrameLyricsSourcePicker(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
-                if (maxWidth >= 460.dp || !showLyricsToggle) {
+                if (maxWidth >= 460.dp || !showHideLyricsButton) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -247,9 +243,9 @@ fun FrameLyricsSourcePicker(
                         )
                         Spacer(Modifier.size(8.dp))
                         adjustButton()
-                        if (showLyricsToggle) {
+                        if (showHideLyricsButton) {
                             Spacer(Modifier.size(8.dp))
-                            lyricsToggleButton()
+                            hideLyricsButton()
                         }
                     }
                 } else {
@@ -267,7 +263,7 @@ fun FrameLyricsSourcePicker(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             adjustButton()
-                            lyricsToggleButton()
+                            hideLyricsButton()
                         }
                     }
                 }

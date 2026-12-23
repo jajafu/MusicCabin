@@ -363,10 +363,9 @@ fun MvKtvScreen(navController: NavHostController) {
                     }
                 }
             },
-            showLyrics = showLyrics,
-            onToggleShowLyrics = {
+            onHideLyrics = {
                 interactionTick++
-                showLyrics = !showLyrics
+                showLyrics = false
             },
         )
     }

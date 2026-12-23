@@ -467,10 +467,9 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
                     }
                 }
             },
-            showLyrics = state.settings.showLyrics,
-            onToggleShowLyrics = {
+            onHideLyrics = {
                 val current = viewModel.state.value.settings
-                viewModel.updateSettings(current.copy(showLyrics = !current.showLyrics))
+                viewModel.updateSettings(current.copy(showLyrics = false))
             },
         )
     }
