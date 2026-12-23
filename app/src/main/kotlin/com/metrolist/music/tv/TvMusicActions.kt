@@ -33,6 +33,7 @@ import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
+import com.metrolist.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_OMV
 import com.metrolist.music.R
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.PlaylistEntity
@@ -63,6 +64,7 @@ fun Song.toSongItem(): SongItem =
         id = song.id,
         title = song.title,
         artists = orderedArtists.map { Artist(name = it.name, id = it.channelId) },
+        musicVideoType = if (song.isVideo) MUSIC_VIDEO_TYPE_OMV else null,
         thumbnail = song.thumbnailUrl.orEmpty(),
         explicit = song.explicit,
         duration = song.duration.takeIf { it >= 0 },

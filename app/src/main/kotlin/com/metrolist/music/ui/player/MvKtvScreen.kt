@@ -109,12 +109,21 @@ fun MvKtvScreen(navController: NavHostController) {
         ?: remember { mutableStateOf(null) }
     val activeQualityLabel by playerConnection?.service?.currentVideoQualityLabel?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf<String?>(null) }
+    val availableVideoQualities by playerConnection?.service?.currentAvailableVideoQualities?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<List<MusicVideoQuality>>(emptyList()) }
 
     val musicVideoPlayback by rememberPreference(MusicVideoPlaybackKey, defaultValue = false)
     val (musicVideoQuality, onMusicVideoQualityChange) = rememberEnumPreference(
         MusicVideoQualityKey,
         defaultValue = MusicVideoQuality.P480,
     )
+    val selectableQualities = remember(availableVideoQualities) {
+        availableVideoQualities.ifEmpty { MusicVideoQuality.entries }
+    }
+    val effectiveQuality = remember(selectableQualities, musicVideoQuality) {
+        selectableQualities.lastOrNull { it.maxHeight <= musicVideoQuality.maxHeight }
+            ?: selectableQualities.first()
+    }
 
     var foreground by remember(lifecycle) {
         mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -211,6 +220,7 @@ fun MvKtvScreen(navController: NavHostController) {
             if (shouldDecodeVideo && activePlayer != null) {
                 FullscreenMvSurface(
                     player = activePlayer,
+                    mediaId = metadata?.id,
                     onVideoFrameVisibilityChanged = { videoFrameVisible = it },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -294,6 +304,10 @@ fun MvKtvScreen(navController: NavHostController) {
                     showSettingsButton = false,
                     textColor = Color.White,
                     onSwitchLyrics = { showLyricsPicker = true },
+                    onShowLyrics = {
+                        interactionTick++
+                        showLyrics = true
+                    },
                     onUserInteraction = { interactionTick++ },
                     extraControls = {
                         MvKtvTogglePill(
@@ -308,9 +322,7 @@ fun MvKtvScreen(navController: NavHostController) {
                             },
                         )
                         if (isVideoSong) {
-                            val qualityChipText = activeQualityLabel?.takeIf { it != musicVideoQuality.label }
-                                ?.let { "${musicVideoQuality.label} ($it)" }
-                                ?: musicVideoQuality.label
+                            val qualityChipText = activeQualityLabel ?: effectiveQuality.label
                             MvKtvTogglePill(
                                 text = qualityChipText,
                                 active = false,
@@ -351,6 +363,11 @@ fun MvKtvScreen(navController: NavHostController) {
                     }
                 }
             },
+            showLyrics = showLyrics,
+            onToggleShowLyrics = {
+                interactionTick++
+                showLyrics = !showLyrics
+            },
         )
     }
 
@@ -366,8 +383,8 @@ fun MvKtvScreen(navController: NavHostController) {
                 interactionTick++
             },
             title = stringResource(R.string.music_video_quality),
-            current = musicVideoQuality,
-            values = MusicVideoQuality.entries,
+            current = effectiveQuality,
+            values = selectableQualities,
             valueText = { it.label },
         )
     }
@@ -412,10 +429,11 @@ private fun MvKtvTogglePill(
  * renders decoded H.264 frames directly without an extra GPU texture copy on UIS7862 head units.
  */
 @Composable
-private fun FullscreenMvSurface(
+internal fun FullscreenMvSurface(
     player: ExoPlayer,
     onVideoFrameVisibilityChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    mediaId: String? = null,
 ) {
     var videoAspect by remember { mutableFloatStateOf(calculateVideoAspect(player.videoSize)) }
     var hasSelectedVideoTrack by remember(player) {
@@ -425,7 +443,7 @@ private fun FullscreenMvSurface(
     var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
 
     val videoShowing = hasRenderedFrame && hasSelectedVideoTrack
-    LaunchedEffect(videoShowing) { onVideoFrameVisibilityChanged(videoShowing) }
+    LaunchedEffect(videoShowing, mediaId) { onVideoFrameVisibilityChanged(videoShowing) }
     DisposableEffect(Unit) { onDispose { onVideoFrameVisibilityChanged(false) } }
 
     DisposableEffect(player) {

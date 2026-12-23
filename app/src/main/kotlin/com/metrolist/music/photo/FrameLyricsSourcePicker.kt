@@ -3,8 +3,12 @@ package com.metrolist.music.photo
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +24,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.metrolist.music.tv.isAndroidTv
+import com.metrolist.music.tv.tvLocalizedString
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.db.entities.LyricsEntity
@@ -76,11 +82,14 @@ private fun Modifier.tvPickerFocus(): Modifier = composed {
         .then(if (tvMode && focused) Modifier.border(3.dp, Color.White, RoundedCornerShape(12.dp)) else Modifier)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FrameLyricsSourcePicker(
     metadata: MediaMetadata,
     onDismiss: () -> Unit,
     onPickLyric: () -> Unit = {},
+    showLyrics: Boolean? = null,
+    onToggleShowLyrics: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val connection = LocalPlayerConnection.current
@@ -188,23 +197,79 @@ fun FrameLyricsSourcePicker(
         },
     ) {
         item {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.switch_lyrics_source),
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
+            val showLyricsToggle = showLyrics != null && onToggleShowLyrics != null
+            val toggleLyricsLabel = if (showLyrics == true) {
+                tvLocalizedString(
+                    R.string.photo_frame_hide_lyrics_action,
+                    R.string.photo_frame_hide_lyrics_action_zh_tw,
                 )
+            } else {
+                tvLocalizedString(
+                    R.string.photo_frame_show_lyrics_action,
+                    R.string.photo_frame_show_lyrics_action_zh_tw,
+                )
+            }
+            val adjustButton: @Composable () -> Unit = {
                 Button(
                     onClick = { showAdjust = true },
                     modifier = Modifier.heightIn(min = 48.dp).focusRequester(adjustButtonFocus).tvPickerFocus(),
                 ) {
-                    Text(stringResource(R.string.adjust_lyrics_search))
+                    Text(stringResource(R.string.adjust_lyrics_search), maxLines = 1, softWrap = false)
+                }
+            }
+            val lyricsToggleButton: @Composable () -> Unit = {
+                if (showLyricsToggle) {
+                    OutlinedButton(
+                        onClick = onToggleShowLyrics,
+                        modifier = Modifier.heightIn(min = 48.dp).tvPickerFocus(),
+                    ) {
+                        Text(toggleLyricsLabel, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+            BoxWithConstraints(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                if (maxWidth >= 460.dp || !showLyricsToggle) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.switch_lyrics_source),
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        adjustButton()
+                        if (showLyricsToggle) {
+                            Spacer(Modifier.size(8.dp))
+                            lyricsToggleButton()
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.switch_lyrics_source),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            adjustButton()
+                            lyricsToggleButton()
+                        }
+                    }
                 }
             }
         }

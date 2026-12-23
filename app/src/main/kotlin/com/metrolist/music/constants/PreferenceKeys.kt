@@ -97,6 +97,7 @@ val EnableLyricsPlus = booleanPreferencesKey("enableLyricsPlus")
 val LyricsS2tEnabledKey = booleanPreferencesKey("lyricsS2tEnabled")
 val HideExplicitKey = booleanPreferencesKey("hideExplicit")
 val HideVideoSongsKey = booleanPreferencesKey("hideVideoSongs")
+val VideoSongsOnlyKey = booleanPreferencesKey("videoSongsOnly")
 val MusicVideoPlaybackKey = booleanPreferencesKey("musicVideoPlayback")
 val MusicVideoQualityKey = stringPreferencesKey("musicVideoQuality")
 

@@ -110,4 +110,59 @@ class YTPlayerUtilsVideoFormatTest {
 
         assertEquals(136, YTPlayerUtils.selectAdaptiveVideoFormat(adaptiveFormats, MusicVideoQuality.P720)?.itag)
     }
+
+    @Test
+    fun availableVideoQualities_omitsUnavailableHigherTiers() {
+        val sdOnly = listOf(
+            format(itag = 135, mimeType = """video/mp4; codecs="avc1.4D401F"""", width = 854, height = 480),
+            format(itag = 134, mimeType = """video/mp4; codecs="avc1.4D401E"""", width = 640, height = 360),
+        )
+        assertEquals(listOf(MusicVideoQuality.P480), YTPlayerUtils.availableVideoQualities(sdOnly))
+
+        val hd720Max = sdOnly + format(
+            itag = 136,
+            mimeType = """video/mp4; codecs="avc1.64001F"""",
+            width = 1280,
+            height = 720,
+        )
+        assertEquals(
+            listOf(MusicVideoQuality.P480, MusicVideoQuality.P720),
+            YTPlayerUtils.availableVideoQualities(hd720Max),
+        )
+
+        val fullHd = hd720Max + format(
+            itag = 137,
+            mimeType = """video/mp4; codecs="avc1.640028"""",
+            width = 1920,
+            height = 1080,
+        )
+        assertEquals(
+            listOf(MusicVideoQuality.P480, MusicVideoQuality.P720, MusicVideoQuality.P1080),
+            YTPlayerUtils.availableVideoQualities(fullHd),
+        )
+
+        val hdOnlyNoSd = listOf(
+            format(itag = 136, mimeType = """video/mp4; codecs="avc1.64001F"""", width = 1280, height = 720),
+            format(itag = 137, mimeType = """video/mp4; codecs="avc1.640028"""", width = 1920, height = 1080),
+        )
+        assertEquals(
+            listOf(MusicVideoQuality.P720, MusicVideoQuality.P1080),
+            YTPlayerUtils.availableVideoQualities(hdOnlyNoSd),
+        )
+
+        val uhdOnly = listOf(
+            format(
+                itag = 271,
+                mimeType = """video/webm; codecs="vp9"""",
+                width = 2560,
+                height = 1440,
+            ),
+        )
+        assertEquals(
+            listOf(MusicVideoQuality.P1080),
+            YTPlayerUtils.availableVideoQualities(uhdOnly),
+        )
+
+        assertEquals(emptyList<MusicVideoQuality>(), YTPlayerUtils.availableVideoQualities(emptyList()))
+    }
 }

@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.photo.FrameError
 import com.metrolist.music.photo.FramePlaybackSession
 import com.metrolist.music.photo.FrameSettings
@@ -13,6 +14,7 @@ import com.metrolist.music.photo.FrameSongRequestController
 import com.metrolist.music.photo.isFileWithinRoot
 import com.metrolist.music.playback.PlayerConnection
 import com.metrolist.music.playback.audio.VocalReductionController
+import com.metrolist.music.utils.dataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -23,6 +25,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -74,10 +80,20 @@ class LocalPhotoFrameViewModel @Inject constructor(
     // controller reads it from the receiver's background threads.
     @Volatile private var playerConnection: PlayerConnection? = null
     @Volatile private var listenTogetherGuest = false
+    @Volatile private var videoSongsOnly = false
     private val songRequests = FrameSongRequestController(
         playerProvider = { playerConnection },
         guestProvider = { listenTogetherGuest },
+        videoSongsOnlyProvider = { videoSongsOnly },
     )
+
+    init {
+        context.dataStore.data
+            .map { it[VideoSongsOnlyKey] ?: false }
+            .distinctUntilChanged()
+            .onEach { videoSongsOnly = it }
+            .launchIn(viewModelScope)
+    }
 
     fun attachPlayer(connection: PlayerConnection?) {
         playerConnection = connection

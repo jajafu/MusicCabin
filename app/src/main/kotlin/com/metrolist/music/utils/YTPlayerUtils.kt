@@ -115,6 +115,7 @@ object YTPlayerUtils {
         val streamClient: String = "unknown",
         val videoFormat: PlayerResponse.StreamingData.Format? = null,
         val videoStreamUrl: String? = null,
+        val availableVideoQualities: List<MusicVideoQuality> = emptyList(),
     )
 
     data class VideoStreamData(
@@ -123,6 +124,7 @@ object YTPlayerUtils {
         val streamExpiresInSeconds: Int,
         val streamClient: String = "unknown",
         val audioPlaybackData: PlaybackData? = null,
+        val availableVideoQualities: List<MusicVideoQuality> = emptyList(),
     )
     /**
      * Custom player response intended to use for playback.
@@ -236,9 +238,11 @@ object YTPlayerUtils {
         var bestFallbackClient: String? = null
         var bestFallbackVideoFormat: PlayerResponse.StreamingData.Format? = null
         var bestFallbackVideoUrl: String? = null
+        var bestFallbackAvailableVideoQualities: List<MusicVideoQuality> = emptyList()
         var successClient: String? = null
         var resolvedVideoFormat: PlayerResponse.StreamingData.Format? = null
         var resolvedVideoUrl: String? = null
+        var resolvedAvailableVideoQualities: List<MusicVideoQuality> = emptyList()
 
         val hasHighQuality = mainPlayerResponse?.streamingData?.adaptiveFormats?.any { it.audioQuality == "AUDIO_QUALITY_HIGH" } == true
 
@@ -249,6 +253,7 @@ object YTPlayerUtils {
             streamExpiresInSeconds = null
             resolvedVideoFormat = null
             resolvedVideoUrl = null
+            resolvedAvailableVideoQualities = emptyList()
 
             // decide which client to use for streams and load its player response
             val disabledClientName = if (client.clientName == "TVHTML5_SIMPLY") {
@@ -443,6 +448,12 @@ object YTPlayerUtils {
                             )
                             bestFallbackVideoFormat = candidateVideo?.first
                             bestFallbackVideoUrl = candidateVideo?.second
+                            bestFallbackAvailableVideoQualities =
+                                if (candidateVideo != null) {
+                                    availableVideoQualities(responseToUse.streamingData?.adaptiveFormats.orEmpty())
+                                } else {
+                                    emptyList()
+                                }
                         }
                     }
                     continue
@@ -467,6 +478,12 @@ object YTPlayerUtils {
                         )
                         resolvedVideoFormat = candidateVideo?.first
                         resolvedVideoUrl = candidateVideo?.second
+                        resolvedAvailableVideoQualities =
+                            if (candidateVideo != null) {
+                                availableVideoQualities(responseToUse.streamingData?.adaptiveFormats.orEmpty())
+                            } else {
+                                emptyList()
+                            }
                     }
                     break
                 }
@@ -497,6 +514,12 @@ object YTPlayerUtils {
                         )
                         resolvedVideoFormat = candidateVideo?.first
                         resolvedVideoUrl = candidateVideo?.second
+                        resolvedAvailableVideoQualities =
+                            if (candidateVideo != null) {
+                                availableVideoQualities(responseToUse.streamingData?.adaptiveFormats.orEmpty())
+                            } else {
+                                emptyList()
+                            }
                     }
                     break
                 }
@@ -519,6 +542,12 @@ object YTPlayerUtils {
                         )
                         resolvedVideoFormat = candidateVideo?.first
                         resolvedVideoUrl = candidateVideo?.second
+                        resolvedAvailableVideoQualities =
+                            if (candidateVideo != null) {
+                                availableVideoQualities(responseToUse.streamingData?.adaptiveFormats.orEmpty())
+                            } else {
+                                emptyList()
+                            }
                     }
                     break
                 } else {
@@ -549,6 +578,7 @@ object YTPlayerUtils {
             successClient = bestFallbackClient
             resolvedVideoFormat = bestFallbackVideoFormat
             resolvedVideoUrl = bestFallbackVideoUrl
+            resolvedAvailableVideoQualities = bestFallbackAvailableVideoQualities
         }
 
         if (streamPlayerResponse == null) {
@@ -603,6 +633,7 @@ object YTPlayerUtils {
             streamClient = successClient ?: "unknown",
             videoFormat = resolvedVideoFormat,
             videoStreamUrl = resolvedVideoUrl,
+            availableVideoQualities = resolvedAvailableVideoQualities,
         )
     }.onFailure { e ->
         println("[PLAYBACK_DEBUG] EXCEPTION during playback for videoId=$videoId: ${e::class.simpleName}: ${e.message}")
@@ -770,6 +801,8 @@ object YTPlayerUtils {
             ) ?: continue
 
             val expiresInSeconds = response.streamingData?.expiresInSeconds ?: continue
+            val availableQualities =
+                availableVideoQualities(response.streamingData?.adaptiveFormats.orEmpty())
             val audioPlayback =
                 if (audioQuality != null && connectivityManager != null) {
                     val audioFmt = findFormat(response, audioQuality, connectivityManager)
@@ -791,6 +824,7 @@ object YTPlayerUtils {
                             streamClient = client.clientName,
                             videoFormat = resolved.first,
                             videoStreamUrl = resolved.second,
+                            availableVideoQualities = availableQualities,
                         )
                     } else {
                         null
@@ -805,6 +839,7 @@ object YTPlayerUtils {
                 streamExpiresInSeconds = expiresInSeconds,
                 streamClient = "${client.clientName}@${if (apiOrigin == YouTubeClient.ORIGIN_YOUTUBE) "WWW" else "YTM"}",
                 audioPlaybackData = audioPlayback,
+                availableVideoQualities = availableQualities,
             )
         }
 
@@ -823,6 +858,22 @@ object YTPlayerUtils {
      * - At the chosen resolution, prefers H.264 > VP9 > others, SDR over HDR, and <= 30fps over
      *   60fps to halve VPU/memory bandwidth and mobile data usage.
      */
+    internal fun availableVideoQualities(
+        formats: List<PlayerResponse.StreamingData.Format>,
+    ): List<MusicVideoQuality> {
+        val byItag = linkedMapOf<Int, MusicVideoQuality>()
+        for (quality in MusicVideoQuality.entries) {
+            val selected = selectAdaptiveVideoFormat(formats, quality) ?: continue
+            if (selected.itag in byItag) continue
+            val resolution = minOf(selected.width ?: 0, selected.height ?: 0)
+            val bestTier =
+                MusicVideoQuality.entries.firstOrNull { it.maxHeight >= resolution }
+                    ?: MusicVideoQuality.entries.last()
+            byItag[selected.itag] = bestTier
+        }
+        return byItag.values.distinct().sortedBy { it.maxHeight }
+    }
+
     internal fun selectAdaptiveVideoFormat(
         formats: List<PlayerResponse.StreamingData.Format>,
         targetQuality: MusicVideoQuality,

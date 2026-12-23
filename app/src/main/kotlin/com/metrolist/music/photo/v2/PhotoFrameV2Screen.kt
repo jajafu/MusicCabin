@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +65,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.navigation.NavHostController
 import coil3.imageLoader
 import coil3.request.CachePolicy
@@ -74,6 +76,8 @@ import coil3.size.Scale
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.R
+import com.metrolist.music.constants.MusicVideoQuality
+import com.metrolist.music.constants.MusicVideoQualityKey
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.photo.FrameBottomProgressOverlay
 import com.metrolist.music.photo.FrameOverlayContent
@@ -92,11 +96,15 @@ import com.metrolist.music.photo.SharedFrameImmersiveMode
 import com.metrolist.music.photo.coilFrameOrientation
 import com.metrolist.music.photo.frameLyricsBottomClearance
 import com.metrolist.music.photo.rememberFrameProgressDurationMs
+import com.metrolist.music.ui.component.EnumDialog
 import com.metrolist.music.ui.component.rememberFrameUiScale
+import com.metrolist.music.ui.player.FullscreenMvSurface
+import com.metrolist.music.utils.rememberEnumPreference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 const val PHOTO_FRAME_V2_ROUTE = "photo_frame_v2"
+private const val VIDEO_RENDER_TOKEN_PHONE_FRAME_V2 = "phone_photo_frame_v2"
 
 @Composable
 fun PhotoFrameV2Screen(
@@ -123,20 +131,71 @@ fun PhotoFrameV2Screen(
     var showMediaBrowser by rememberSaveable { mutableStateOf(false) }
     var showControls by rememberSaveable { mutableStateOf(true) }
     var showLyricsPicker by rememberSaveable { mutableStateOf(false) }
+    var mvMode by rememberSaveable { mutableStateOf(false) }
+    var showQualityDialog by rememberSaveable { mutableStateOf(false) }
+    val (musicVideoQuality, onMusicVideoQualityChange) = rememberEnumPreference(
+        MusicVideoQualityKey,
+        defaultValue = MusicVideoQuality.P480,
+    )
     val frameMetadata = LocalPlayerConnection.current?.mediaMetadata?.collectAsStateWithLifecycle()?.value
     val framePlayerConnection = LocalPlayerConnection.current
+    val flowPlayer by framePlayerConnection?.service?.playerFlow?.collectAsState()
+        ?: remember { mutableStateOf<ExoPlayer?>(null) }
+    val activePlayer = flowPlayer ?: remember(framePlayerConnection) {
+        runCatching { framePlayerConnection?.player }.getOrNull()
+    }
+    val playerError by framePlayerConnection?.error?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(null) }
+    val activeQualityLabel by framePlayerConnection?.service?.currentVideoQualityLabel?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<String?>(null) }
+    val availableVideoQualities by framePlayerConnection?.service?.currentAvailableVideoQualities?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<List<MusicVideoQuality>>(emptyList()) }
+    val selectableQualities = remember(availableVideoQualities) {
+        availableVideoQualities.ifEmpty { MusicVideoQuality.entries }
+    }
+    val effectiveQuality = remember(selectableQualities, musicVideoQuality) {
+        selectableQualities.lastOrNull { it.maxHeight <= musicVideoQuality.maxHeight }
+            ?: selectableQualities.first()
+    }
+    val isVideoSong = frameMetadata?.isVideoSong == true
+    val shouldDecodeVideo = mvMode && isVideoSong && playerError == null && foreground
+    var videoFrameVisible by remember(frameMetadata?.id, mvMode) { mutableStateOf(false) }
+    LaunchedEffect(shouldDecodeVideo, activePlayer) {
+        if (!shouldDecodeVideo || activePlayer == null) {
+            videoFrameVisible = false
+        }
+    }
+    LaunchedEffect(mvMode, isVideoSong) {
+        if (!mvMode || !isVideoSong) {
+            showQualityDialog = false
+        }
+    }
+    val frameService = framePlayerConnection?.service
+    DisposableEffect(mvMode, foreground, frameService) {
+        val active = mvMode && foreground
+        if (active && frameService != null) {
+            frameService.acquireFrameMvMode(VIDEO_RENDER_TOKEN_PHONE_FRAME_V2)
+            frameService.acquireVideoRender(VIDEO_RENDER_TOKEN_PHONE_FRAME_V2)
+        }
+        onDispose {
+            if (active && frameService != null) {
+                frameService.releaseVideoRender(VIDEO_RENDER_TOKEN_PHONE_FRAME_V2)
+                frameService.releaseFrameMvMode(VIDEO_RENDER_TOKEN_PHONE_FRAME_V2)
+            }
+        }
+    }
     val progressDurationMs = rememberFrameProgressDurationMs()
     var scrubPreviewMs by remember(frameMetadata?.id) { mutableStateOf<Long?>(null) }
     val pickerScope = rememberCoroutineScope()
-    LaunchedEffect(showControls, showSettings, showMediaBrowser, showLyricsPicker, foreground) {
-        if (!showControls || showSettings || showMediaBrowser || showLyricsPicker || !foreground) {
+    LaunchedEffect(showControls, showSettings, showMediaBrowser, showLyricsPicker, showQualityDialog, foreground) {
+        if (!showControls || showSettings || showMediaBrowser || showLyricsPicker || showQualityDialog || !foreground) {
             scrubPreviewMs = null
         }
     }
     val exit: () -> Unit = {
         if (!navController.popBackStack()) navController.navigate(Screens.Home.route) { launchSingleTop = true }
     }
-    BackHandler(enabled = !showSettings && !showMediaBrowser && !showLyricsPicker, onBack = exit)
+    BackHandler(enabled = !showSettings && !showMediaBrowser && !showLyricsPicker && !showQualityDialog, onBack = exit)
 
     DisposableEffect(lifecycle, viewModel, controller) {
         // Rotation recreates the activity but retains ViewModels; skip teardown then
@@ -182,9 +241,9 @@ fun PhotoFrameV2Screen(
         }
     }
     var driveResumeAttempted by remember(foreground, source) { mutableStateOf(false) }
-    LaunchedEffect(foreground, source, drive.initialized, showSettings, showMediaBrowser) {
-        driveViewModel.slideshow.setSuspended(!foreground || showSettings || showMediaBrowser)
-        if (foreground && source == FrameV2Source.DRIVE && drive.initialized && !showSettings && !showMediaBrowser && !driveResumeAttempted) {
+    LaunchedEffect(foreground, source, drive.initialized, showSettings, showMediaBrowser, mvMode) {
+        driveViewModel.slideshow.setSuspended(mvMode || !foreground || showSettings || showMediaBrowser)
+        if (!mvMode && foreground && source == FrameV2Source.DRIVE && drive.initialized && !showSettings && !showMediaBrowser && !driveResumeAttempted) {
             driveResumeAttempted = true
             if (!drive.busy) {
                 driveViewModel.startCachedSlideshow()
@@ -236,8 +295,8 @@ fun PhotoFrameV2Screen(
         }
         val fade = remember { Animatable(0f) }
 
-        LaunchedEffect(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, showLyricsPicker) {
-            if (!foreground || uris.isEmpty()) {
+        LaunchedEffect(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, showLyricsPicker, mvMode) {
+            if (mvMode || !foreground || uris.isEmpty()) {
                 slides = FramePlaybackState()
                 return@LaunchedEffect
             }
@@ -294,27 +353,42 @@ fun PhotoFrameV2Screen(
                 indication = null,
                 onClickLabel = toggleLabel,
             ) { showControls = !showControls },
+            contentAlignment = Alignment.Center,
         ) {
-            if (empty) FrameCoverFallback(frameMetadata?.thumbnailUrl, scale)
-            if (source == FrameV2Source.DRIVE && foreground) {
-                Crossfade(targetState = cloudSlides.current, animationSpec = tween(350), label = "Drive photo") { slide ->
-                    if (slide != null) {
-                        val frames = listOfNotNull(slide.image, slide.pairImage)
-                            .mapIndexed { index, image -> FrameImage(index.toString(), image) }
-                        FrameSlideDisplay(FrameSlide(frames), isLandscape, scale)
+            if (mvMode) {
+                if (shouldDecodeVideo && activePlayer != null) {
+                    FullscreenMvSurface(
+                        player = activePlayer,
+                        mediaId = frameMetadata?.id,
+                        onVideoFrameVisibilityChanged = { videoFrameVisible = it },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (!videoFrameVisible) {
+                    FrameCoverFallback(frameMetadata?.thumbnailUrl, ContentScale.Fit)
+                }
+            } else {
+                if (empty) FrameCoverFallback(frameMetadata?.thumbnailUrl, scale)
+                if (source == FrameV2Source.DRIVE && foreground) {
+                    Crossfade(targetState = cloudSlides.current, animationSpec = tween(350), label = "Drive photo") { slide ->
+                        if (slide != null) {
+                            val frames = listOfNotNull(slide.image, slide.pairImage)
+                                .mapIndexed { index, image -> FrameImage(index.toString(), image) }
+                            FrameSlideDisplay(FrameSlide(frames), isLandscape, scale)
+                        }
                     }
                 }
-            }
-            slides.current?.let { FrameSlideDisplay(it, isLandscape, scale) }
-            slides.incoming?.let { incoming ->
-                FrameSlideDisplay(incoming, isLandscape, scale, Modifier.graphicsLayer { alpha = fade.value })
+                slides.current?.let { FrameSlideDisplay(it, isLandscape, scale) }
+                slides.incoming?.let { incoming ->
+                    FrameSlideDisplay(incoming, isLandscape, scale, Modifier.graphicsLayer { alpha = fade.value })
+                }
             }
         }
-        if (source == null || (source == FrameV2Source.LOCAL && (!state.initialized || busy) && slides.current == null) ||
-            (source == FrameV2Source.DRIVE && (drive.busy || cloudSlides.loading) && cloudSlides.current == null)) {
+        if (!mvMode && (source == null || (source == FrameV2Source.LOCAL && (!state.initialized || busy) && slides.current == null) ||
+            (source == FrameV2Source.DRIVE && (drive.busy || cloudSlides.loading) && cloudSlides.current == null))) {
             CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
         }
-        val overlayOverlaysHidden = !showSettings && !showMediaBrowser && !showLyricsPicker
+        val overlayOverlaysHidden = !showSettings && !showMediaBrowser && !showLyricsPicker && !showQualityDialog
         val controlsDuration = if (reducedMotion) 0 else 200
         val lyricsBottomPadding by animateDpAsState(
             targetValue = frameLyricsBottomClearance(
@@ -370,29 +444,44 @@ fun PhotoFrameV2Screen(
                     clockActive = foreground,
                     showSongInfo = state.settings.showSongInfo,
                     showLyrics = state.settings.showLyrics,
-                    canPreviousPhoto = if (source == FrameV2Source.DRIVE) cloudSlides.canPrevious && !cloudSlides.loading else uris.size > 1,
-                    canNextPhoto = if (source == FrameV2Source.DRIVE) cloudSlides.photoCount > 1 && !cloudSlides.loading else uris.size > 1,
+                    canPreviousPhoto = !mvMode && (if (source == FrameV2Source.DRIVE) cloudSlides.canPrevious && !cloudSlides.loading else uris.size > 1),
+                    canNextPhoto = !mvMode && (if (source == FrameV2Source.DRIVE) cloudSlides.photoCount > 1 && !cloudSlides.loading else uris.size > 1),
                     textColor = Color.White,
                     onSettings = { showSettings = true },
                     onPreviousPhoto = { if (source == FrameV2Source.DRIVE) driveViewModel.slideshow.previous() else session.request(FramePlaybackCommand.PREVIOUS) },
                     onNextPhoto = { if (source == FrameV2Source.DRIVE) driveViewModel.slideshow.next() else session.request(FramePlaybackCommand.NEXT) },
                     onSwitchLyrics = { showLyricsPicker = true },
+                    onShowLyrics = {
+                        val current = viewModel.state.value.settings
+                        viewModel.updateSettings(current.copy(showLyrics = true))
+                    },
+                    showMvModeToggle = true,
+                    mvMode = mvMode,
+                    musicVideoQuality = effectiveQuality,
+                    activeQualityLabel = activeQualityLabel,
+                    onToggleMvMode = {
+                        mvMode = !mvMode
+                        if (!mvMode) showQualityDialog = false
+                    },
+                    onOpenQualityPicker = { showQualityDialog = true },
                 )
-                if (source == FrameV2Source.LOCAL) {
-                    val error = localError
-                    if (error != null) Text(stringResource(frameErrorMessage(error)), color = Color.White)
-                    else if (slides.exhausted) Text(stringResource(R.string.photo_frame_unreadable), color = Color.White)
-                    else if (state.initialized && uris.isEmpty()) Text(frameV2String(FrameV2Text.ChooseSource), color = Color.White)
-                } else if (source == FrameV2Source.DRIVE) {
-                    val error = drive.error ?: cloudSlides.error
-                    if (error != null) {
-                        Text(frameV2String(error.failure.text()), color = Color.White.copy(alpha = 0.85f), modifier = Modifier.frameStatus())
-                        val code = error.code?.let { "${error.failure.name}-$it" } ?: error.failure.name
-                        Text(frameV2String(FrameV2Text.ErrorCode, code), color = Color.White.copy(alpha = 0.85f), modifier = Modifier.frameStatus())
+                if (!mvMode) {
+                    if (source == FrameV2Source.LOCAL) {
+                        val error = localError
+                        if (error != null) Text(stringResource(frameErrorMessage(error)), color = Color.White)
+                        else if (slides.exhausted) Text(stringResource(R.string.photo_frame_unreadable), color = Color.White)
+                        else if (state.initialized && uris.isEmpty()) Text(frameV2String(FrameV2Text.ChooseSource), color = Color.White)
+                    } else if (source == FrameV2Source.DRIVE) {
+                        val error = drive.error ?: cloudSlides.error
+                        if (error != null) {
+                            Text(frameV2String(error.failure.text()), color = Color.White.copy(alpha = 0.85f), modifier = Modifier.frameStatus())
+                            val code = error.code?.let { "${error.failure.name}-$it" } ?: error.failure.name
+                            Text(frameV2String(FrameV2Text.ErrorCode, code), color = Color.White.copy(alpha = 0.85f), modifier = Modifier.frameStatus())
+                        }
+                        else if (!drive.busy && !cloudSlides.loading && empty) Text(
+                            frameV2String(if (cloudSlides.active) FrameV2Text.NoPlayablePhotos else FrameV2Text.ChooseSource), color = Color.White.copy(alpha = 0.85f),
+                        )
                     }
-                    else if (!drive.busy && !cloudSlides.loading && empty) Text(
-                        frameV2String(if (cloudSlides.active) FrameV2Text.NoPlayablePhotos else FrameV2Text.ChooseSource), color = Color.White.copy(alpha = 0.85f),
-                    )
                 }
             }
         }
@@ -413,6 +502,24 @@ fun PhotoFrameV2Screen(
                     }
                 }
             },
+            showLyrics = state.settings.showLyrics,
+            onToggleShowLyrics = {
+                val current = viewModel.state.value.settings
+                viewModel.updateSettings(current.copy(showLyrics = !current.showLyrics))
+            },
+        )
+    }
+    if (showQualityDialog) {
+        EnumDialog(
+            onDismiss = { showQualityDialog = false },
+            onSelect = { selected ->
+                onMusicVideoQualityChange(selected)
+                showQualityDialog = false
+            },
+            title = stringResource(R.string.music_video_quality),
+            current = effectiveQuality,
+            values = selectableQualities,
+            valueText = { it.label },
         )
     }
     if (showMediaBrowser) {

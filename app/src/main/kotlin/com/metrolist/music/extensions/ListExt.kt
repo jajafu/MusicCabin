@@ -58,6 +58,14 @@ fun List<Song>.filterVideoSongs(enabled: Boolean = true) =
         this
     }
 
+// Extension function to keep only video songs for local Song entities
+fun List<Song>.filterVideoSongsOnly(enabled: Boolean = false) =
+    if (enabled) {
+        filter { it.song.isVideo }
+    } else {
+        this
+    }
+
 // Extension function to filter explicit content for local Album entities
 fun List<Album>.filterExplicitAlbums(enabled: Boolean = true) =
     if (enabled) {

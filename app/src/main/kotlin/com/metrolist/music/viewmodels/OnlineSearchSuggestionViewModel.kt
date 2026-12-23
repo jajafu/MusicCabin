@@ -17,13 +17,15 @@ import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.innertube.models.filterExplicit
 import com.metrolist.innertube.models.filterVideoSongs
+import com.metrolist.innertube.models.filterVideoSongsOnly
 import com.metrolist.innertube.utils.YouTubeUrlParser
 import com.metrolist.music.constants.HideExplicitKey
-import com.metrolist.music.constants.HideVideoSongsKey
+import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.SearchHistory
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
+import com.metrolist.music.utils.shouldHideVideoSongsInApp
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -77,7 +79,8 @@ class OnlineSearchSuggestionViewModel
                             } else {
                                 val result = YouTube.searchSuggestions(query).getOrNull()
                                 val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+                                val hideVideoSongs = context.dataStore.shouldHideVideoSongsInApp()
+                                val videoSongsOnly = context.dataStore.get(VideoSongsOnlyKey, false)
 
                                 database
                                     .searchHistory(query)
@@ -97,6 +100,7 @@ class OnlineSearchSuggestionViewModel
                                                     ?.distinctBy { it.id }
                                                     ?.filterExplicit(hideExplicit)
                                                     ?.filterVideoSongs(hideVideoSongs)
+                                                    ?.filterVideoSongsOnly(videoSongsOnly)
                                                     .orEmpty(),
                                         )
                                     }

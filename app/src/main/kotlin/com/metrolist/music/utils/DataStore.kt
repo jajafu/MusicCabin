@@ -19,6 +19,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.preferencesDataStore
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.MusicVideoPlaybackKey
+import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.extensions.toEnum
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -80,7 +81,9 @@ suspend fun <T> DataStore<Preferences>.get(
  * so they must stay reachable. Android Auto and voice entry points keep filtering regardless.
  */
 fun Preferences.shouldHideVideoSongsInApp(): Boolean =
-    (this[HideVideoSongsKey] ?: false) && !(this[MusicVideoPlaybackKey] ?: false)
+    (this[HideVideoSongsKey] ?: false) &&
+        !(this[MusicVideoPlaybackKey] ?: false) &&
+        !(this[VideoSongsOnlyKey] ?: false)
 
 suspend fun DataStore<Preferences>.shouldHideVideoSongsInApp(): Boolean =
     data.first().shouldHideVideoSongsInApp()

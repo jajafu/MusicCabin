@@ -4,6 +4,40 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.22
+
+### 中文
+
+- 新增 **相框 KTV（含 Android TV 版、手機／車機版相框 KTV 與相框 KTV 2）「照片輪播／MV 播放」切換與畫質調整**：
+  - 於控制列「人聲減弱」按鈕旁新增模式切換按鈕（預設為「照片輪播」），按下可切換為「MV 播放」（使用硬體疊層 `SurfaceView` 全螢幕播放 MV，疊加既有同步／逐字歌詞、歌詞偏移、人聲減弱與進度條；播放無 MV 的純音訊曲目時自動顯示專輯封面，切回「照片輪播」或離開相框 KTV 即自動停用視訊解碼且不中斷音樂播放）。
+  - 在 MV 播放模式下，控制列旁會顯示精簡高度的畫質切換按鈕（與既有 MV 畫質設定共用並記憶），按鈕直接顯示目前實際播放的解析度（不再附加括號備註），且畫質選單僅列出該部影片實際提供的解析度項目（若影片沒有 `720p` 或 `1080p` 即不顯示該選項），切換後即時重載生效。
+- 新增 **「僅顯示有影片音樂」共用設定開關**（預設關閉；位於 **TV 主頁頂部** 與 **手機設定 → 內容**）：
+  - 與「隱藏有影片的音樂」互斥連動；開啟後，TV／手機首頁（含本機快速選曲與線上推薦翻頁／排行榜備援）、TV／手機搜尋（含搜尋建議、本機搜尋與相框 KTV 手機 QR 點歌，關閉後自動恢復原本搜尋篩選，且線上搜尋過濾翻頁遇到連續空頁或失敗時會自動停止載入並清除載入動畫）、TV 收藏喜愛歌曲、TV 歌單詳情（標題歌曲數同步反映過濾結果），以及點播後產生的**播放佇列與自動續播電台**皆只顯示、搜尋並續播**官方 MV**（`MUSIC_VIDEO_TYPE_OMV`，排除使用者自行上傳影片；點播純音訊曲目時仍保留使用者點選該曲，僅過濾其餘佇列項目）。
+  - 補齊 `HomePage` 與 `LibraryPage` 項目解析中的 `musicVideoType` 欄位與 `Song.toSongItem()` 影片標記（共用 `MUSIC_VIDEO_TYPE_OMV` 常數），並讓 `MusicService` 以 token 計數管理相框 MV 模式、改用記憶體快取加非同步查詢避免主執行緒同步讀庫，且僅在 MV 播放啟用、連網且曲目類型未知時查驗 `videoDetails.musicVideoType`（失敗設 5 分鐘冷卻），確保舊資料誤標 MV 能正確回填升級又不增加純音訊與離線播放的額外請求；版本 code 348，無資料庫 schema 變更。
+- 調整相框 KTV 工具列圖示與畫質顯示樣式（含 TV 版與手機／車機版）：
+  - 移除 MV 模式與人聲減弱按鈕在開啟時的圓形背景底色，啟用時統一以純白色圖示呈現（TV 版保留遙控器焦點白框）。
+  - 移除 MV 解析度按鈕的半透明外框與底色（TV 版保留焦點白框），並將手機／車機版解析度文字放大一倍以與工具列圖示比例協調。
+- 新增 **相框 KTV「更換歌詞來源」視窗內的「關閉歌詞／顯示歌詞」切換按鈕**（含 Android TV 版、手機／車機版相框 KTV、相框 KTV 2 與全螢幕 MV KTV）：
+  - 置於「調整搜尋關鍵字」按鈕右側（預設 TV 焦點仍維持在「調整搜尋關鍵字」按鈕），窄螢幕下自動換行排列維持版面整齊。
+  - 切換時即時連動並寫入相框 KTV 設定中的「顯示歌詞」開關（全螢幕 MV KTV 則連動該頁歌詞開關）。
+  - 工具列上的歌詞圖示按鈕改為常駐顯示（不因關閉歌詞而隱藏）；歌詞關閉時按下會立即重新開啟歌詞並連動寫入設定，開啟狀態下按下則維持開啟「更換歌詞來源」視窗（歌詞偏移 ±50ms 按鈕仍僅於顯示歌詞時出現）。
+
+### English
+
+- Added **Photo Slideshow / MV Playback toggle and resolution switcher across Photo Frame KTV (Android TV, mobile Photo Frame KTV, and Photo Frame KTV 2)**:
+  - Added a mode toggle icon next to Vocal Reduction in the frame toolbar (defaulting to Photo Slideshow) to switch into fullscreen MV Playback (hardware-composited `SurfaceView` with existing synced/word-level lyrics, lyrics offset, vocal reduction, and seek bar; audio-only tracks fall back smoothly to album cover art, and switching back to Photo Slideshow or leaving the frame immediately disables video decoding without interrupting audio).
+  - While in MV playback mode, a compact resolution control (persisted via the shared `MusicVideoQualityKey` preference) displays the active resolution directly (without redundant parenthesized fallback text) and opens a picker listing only the resolution tiers actually available for the current video (omitting `720p`/`1080p` when the source does not provide them), immediately reloading on change.
+- Added a shared **"Only show music with video"** toggle (`VideoSongsOnlyKey`, off by default) at the top of **Android TV Home** and under **Settings → Content** on phone/head unit:
+  - Mutually exclusive with "Hide video songs"; when enabled, Home (local Quick Picks and online sections with continuation/charts lookup), Search (forcing `FILTER_VIDEO`, restoring the previous filter when disabled, stopping filtered pagination cleanly on empty/failed continuation pages, plus search suggestions, local search, and Photo Frame QR song requests), TV Library Liked Songs, TV Playlist Detail (with header counts matching filtered tracks), and generated **playback / auto-radio queues** restrict online results and upcoming tracks to **official MVs** (`MUSIC_VIDEO_TYPE_OMV`, excluding user-uploaded videos) while always preserving the user's explicitly tapped song.
+  - Fixed `HomePage` and `LibraryPage` item parsing and `Song.toSongItem()` to preserve `musicVideoType` (sharing `MUSIC_VIDEO_TYPE_OMV`), switched Photo Frame MV mode to token-based ref counting, removed main-thread blocking DB reads in favor of cached/async video status checks, and scoped `MusicService.recoverSong()` metadata backfill lookups to online MV-enabled playback with unknown track types plus a 5-minute failure cooldown; version code 348, no database schema change.
+- Refined Photo Frame KTV toolbar button and resolution indicator styling (both TV and mobile/head unit):
+  - Removed the circular active background fill from the MV mode and vocal reduction buttons, rendering active icons in solid white (keeping the white focus ring on TV for D-pad navigation).
+  - Removed the translucent background and border from the MV resolution control (keeping the white focus ring on TV) and doubled the mobile/head-unit resolution font size to match toolbar icon scale.
+- Added a **Show lyrics / Hide lyrics toggle button** inside the Photo Frame KTV "Switch lyrics source" picker dialog (covering Android TV Photo Frame KTV, mobile/head-unit Photo Frame KTV, Photo Frame KTV 2, and Fullscreen MV KTV):
+  - Placed to the right of the "Adjust search keywords" button while keeping default TV D-pad focus on "Adjust search keywords", with a responsive wrap layout on narrow portrait screens.
+  - Toggling immediately updates the persisted Photo Frame "Show lyrics" setting (and the local lyrics state on Fullscreen MV KTV).
+  - Kept the toolbar lyrics icon button permanently visible even when lyrics are turned off; tapping it while lyrics are off immediately turns lyrics back on (updating the persisted setting), while tapping it when lyrics are on continues to open the lyrics source picker (`±50ms` offset buttons remain visible only while lyrics are shown).
+
 ## 13.8.21
 
 ### 中文

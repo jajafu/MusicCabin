@@ -1606,4 +1606,30 @@
     <string name="tv_frame_seek_hint_zh_tw" translatable="false">按左右鍵調整進度 · OK 跳轉</string>
     <string name="tv_frame_seek_guest_hint" translatable="false">Playback progress (controlled by host)</string>
     <string name="tv_frame_seek_guest_hint_zh_tw" translatable="false">播放進度（由房主控制）</string>
+
+    <!-- TV Photo frame KTV MV mode & TV video-only filter -->
+    <string name="tv_frame_mode_slideshow" translatable="false">Photo slideshow</string>
+    <string name="tv_frame_mode_slideshow_zh_tw" translatable="false">照片輪播</string>
+    <string name="tv_frame_mode_mv" translatable="false">MV playback</string>
+    <string name="tv_frame_mode_mv_zh_tw" translatable="false">MV 播放</string>
+    <string name="tv_frame_switch_to_mv" translatable="false">Photo slideshow · Switch to MV playback</string>
+    <string name="tv_frame_switch_to_mv_zh_tw" translatable="false">照片輪播 · 切換 MV 播放</string>
+    <string name="tv_frame_switch_to_slideshow" translatable="false">MV playback · Switch to photo slideshow</string>
+    <string name="tv_frame_switch_to_slideshow_zh_tw" translatable="false">MV 播放 · 切換照片輪播</string>
+    <string name="tv_frame_mv_no_video_hint" translatable="false">MV playback (no MV for current song, showing cover)</string>
+    <string name="tv_frame_mv_no_video_hint_zh_tw" translatable="false">MV 播放（目前歌曲無 MV，改顯示封面）</string>
+    <string name="tv_frame_mv_resolution_title" translatable="false">MV resolution</string>
+    <string name="tv_frame_mv_resolution_title_zh_tw" translatable="false">MV 解析度</string>
+    <string name="tv_frame_mv_resolution_label" translatable="false">MV resolution: %1$s (press OK to change)</string>
+    <string name="tv_frame_mv_resolution_label_zh_tw" translatable="false">MV 解析度：%1$s（按 OK 切換）</string>
+    <string name="tv_video_songs_only" translatable="false">Only show music with video</string>
+    <string name="tv_video_songs_only_zh_tw" translatable="false">僅顯示有影片音樂</string>
+    <string name="tv_video_songs_only_desc" translatable="false">Show, search, and queue only songs with music videos</string>
+    <string name="tv_video_songs_only_desc_zh_tw" translatable="false">開啟後僅顯示、搜尋與自動續播有影片的音樂</string>
+    <string name="tv_video_songs_only_empty" translatable="false">No music with video found.</string>
+    <string name="tv_video_songs_only_empty_zh_tw" translatable="false">找不到有影片的音樂。</string>
+    <string name="photo_frame_show_lyrics_action" translatable="false">Show lyrics</string>
+    <string name="photo_frame_show_lyrics_action_zh_tw" translatable="false">顯示歌詞</string>
+    <string name="photo_frame_hide_lyrics_action" translatable="false">Hide lyrics</string>
+    <string name="photo_frame_hide_lyrics_action_zh_tw" translatable="false">關閉歌詞</string>
 </resources>

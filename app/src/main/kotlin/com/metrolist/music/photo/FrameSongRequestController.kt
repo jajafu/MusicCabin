@@ -32,6 +32,7 @@ import kotlinx.serialization.json.Json
 internal class FrameSongRequestController(
     private val playerProvider: () -> PlayerConnection?,
     private val guestProvider: () -> Boolean,
+    private val videoSongsOnlyProvider: () -> Boolean = { false },
 ) : AutoCloseable {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
     private val searchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -77,9 +78,13 @@ internal class FrameSongRequestController(
         val deferred = CompletableDeferred<FrameSongRequestResult>()
         searchJob = searchScope.launch {
             val outcome = try {
-                YouTube.search(trimmed, YouTube.SearchFilter.FILTER_SONG).fold(
+                val videoOnly = videoSongsOnlyProvider()
+                val filter =
+                    if (videoOnly) YouTube.SearchFilter.FILTER_VIDEO else YouTube.SearchFilter.FILTER_SONG
+                YouTube.search(trimmed, filter).fold(
                     onSuccess = { page ->
                         val songs = page.items.filterIsInstance<SongItem>()
+                            .let { list -> if (videoOnly) list.filter { it.isOfficialMusicVideo } else list }
                             .take(MAX_SEARCH_RESULTS)
                             .map { song ->
                                 FrameSongJson(

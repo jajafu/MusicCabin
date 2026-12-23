@@ -10,12 +10,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,22 +28,30 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -56,8 +66,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -67,10 +79,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.core.view.ViewCompat
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
@@ -93,6 +107,8 @@ import com.metrolist.music.photo.coilFrameOrientation
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
+import com.metrolist.music.constants.MusicVideoQuality
+import com.metrolist.music.constants.MusicVideoQualityKey
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.photo.FRAME_CONTROL_ICON_LIFT_DP
 import com.metrolist.music.photo.FRAME_ICON_BASELINE_DP
@@ -119,11 +135,15 @@ import com.metrolist.music.playback.audio.VocalReductionController
 import com.metrolist.music.ui.component.AutoResizeText
 import com.metrolist.music.ui.component.FontSizeRange
 import com.metrolist.music.ui.component.rememberFrameUiScale
+import com.metrolist.music.ui.player.FullscreenMvSurface
 import com.metrolist.music.ui.screens.frameErrorMessage
+import com.metrolist.music.utils.rememberEnumPreference
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private const val VIDEO_RENDER_TOKEN_TV_FRAME = "tv_photo_frame"
 
 @Composable
 fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hiltViewModel()) {
@@ -138,8 +158,59 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
     var showMediaBrowser by rememberSaveable { mutableStateOf(false) }
     var showControls by rememberSaveable { mutableStateOf(true) }
     var showLyricsPicker by rememberSaveable { mutableStateOf(false) }
+    var mvMode by rememberSaveable { mutableStateOf(false) }
+    var showQualityDialog by rememberSaveable { mutableStateOf(false) }
+    val (musicVideoQuality, onMusicVideoQualityChange) = rememberEnumPreference(
+        MusicVideoQualityKey,
+        defaultValue = MusicVideoQuality.P480,
+    )
     val frameMetadata = LocalPlayerConnection.current?.mediaMetadata?.collectAsStateWithLifecycle()?.value
     val framePlayerConnection = LocalPlayerConnection.current
+    val flowPlayer by framePlayerConnection?.service?.playerFlow?.collectAsState()
+        ?: remember { mutableStateOf<ExoPlayer?>(null) }
+    val activePlayer = flowPlayer ?: remember(framePlayerConnection) {
+        runCatching { framePlayerConnection?.player }.getOrNull()
+    }
+    val playerError by framePlayerConnection?.error?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(null) }
+    val activeQualityLabel by framePlayerConnection?.service?.currentVideoQualityLabel?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<String?>(null) }
+    val availableVideoQualities by framePlayerConnection?.service?.currentAvailableVideoQualities?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<List<MusicVideoQuality>>(emptyList()) }
+    val selectableQualities = remember(availableVideoQualities) {
+        availableVideoQualities.ifEmpty { MusicVideoQuality.entries }
+    }
+    val effectiveQuality = remember(selectableQualities, musicVideoQuality) {
+        selectableQualities.lastOrNull { it.maxHeight <= musicVideoQuality.maxHeight }
+            ?: selectableQualities.first()
+    }
+    val isVideoSong = frameMetadata?.isVideoSong == true
+    val shouldDecodeVideo = mvMode && isVideoSong && playerError == null && foreground
+    var videoFrameVisible by remember(frameMetadata?.id, mvMode) { mutableStateOf(false) }
+    LaunchedEffect(shouldDecodeVideo, activePlayer) {
+        if (!shouldDecodeVideo || activePlayer == null) {
+            videoFrameVisible = false
+        }
+    }
+    LaunchedEffect(mvMode, isVideoSong) {
+        if (!mvMode || !isVideoSong) {
+            showQualityDialog = false
+        }
+    }
+    val frameService = framePlayerConnection?.service
+    DisposableEffect(mvMode, foreground, frameService) {
+        val active = mvMode && foreground
+        if (active && frameService != null) {
+            frameService.acquireFrameMvMode(VIDEO_RENDER_TOKEN_TV_FRAME)
+            frameService.acquireVideoRender(VIDEO_RENDER_TOKEN_TV_FRAME)
+        }
+        onDispose {
+            if (active && frameService != null) {
+                frameService.releaseVideoRender(VIDEO_RENDER_TOKEN_TV_FRAME)
+                frameService.releaseFrameMvMode(VIDEO_RENDER_TOKEN_TV_FRAME)
+            }
+        }
+    }
     val progressDurationMs = rememberFrameProgressDurationMs()
     val hasProgress = progressDurationMs > 0L
     var scrubPreviewMs by remember(frameMetadata?.id) { mutableStateOf<Long?>(null) }
@@ -154,15 +225,15 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
     var revealKeyCode by remember { mutableStateOf<Int?>(null) }
     val role = LocalListenTogetherManager.current?.role?.collectAsStateWithLifecycle()?.value
     val canSeekMediaKey = hasProgress && role != RoomRole.GUEST
-    BackHandler(enabled = !showSettings && !showMediaBrowser && !showLyricsPicker) {
+    BackHandler(enabled = !showSettings && !showMediaBrowser && !showLyricsPicker && !showQualityDialog) {
         when {
             scrubPreviewMs != null -> scrubPreviewMs = null
             showControls -> onExit()
             else -> showControls = true
         }
     }
-    LaunchedEffect(showControls, showSettings, showMediaBrowser, showLyricsPicker, foreground) {
-        if (!showControls || showSettings || showMediaBrowser || showLyricsPicker || !foreground) {
+    LaunchedEffect(showControls, showSettings, showMediaBrowser, showLyricsPicker, showQualityDialog, foreground) {
+        if (!showControls || showSettings || showMediaBrowser || showLyricsPicker || showQualityDialog || !foreground) {
             scrubPreviewMs = null
             progressFocused = false
         }
@@ -237,7 +308,7 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
                     showControls = !showControls
                     true
                 } else if (
-                    !showSettings && !showMediaBrowser && !showLyricsPicker && !progressFocused &&
+                    !showSettings && !showMediaBrowser && !showLyricsPicker && !showQualityDialog && !progressFocused &&
                     canSeekMediaKey &&
                     (keyCode == AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD || keyCode == AndroidKeyEvent.KEYCODE_MEDIA_REWIND)
                 ) {
@@ -290,13 +361,13 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
         val uiScale = rememberFrameUiScale()
         // A cancelled decode can finish cleanup after its replacement has started.
         // Give each effect its own frame state so old cleanup cannot erase new images.
-        var slides by remember(session, width, height, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser) {
+        var slides by remember(session, width, height, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, mvMode) {
             mutableStateOf(FramePlaybackState<coil3.Image>())
         }
         val fade = remember { Animatable(0f) }
 
-        LaunchedEffect(session, width, height, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser) {
-            if (uris.isEmpty() || !foreground || showSettings || showMediaBrowser) return@LaunchedEffect
+        LaunchedEffect(session, width, height, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, mvMode) {
+            if (mvMode || uris.isEmpty() || !foreground || showSettings || showMediaBrowser) return@LaunchedEffect
             val playback = PhotoFramePlayback<coil3.Image>(
                 load = { uri ->
                     val photoUri = uri.toUri()
@@ -353,14 +424,28 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
         val showCoverFallback = uris.isEmpty() || slides.exhausted
         // TV remote toggles/reveals controls via key events on the root container;
         // keeping the background non-clickable prevents D-pad Down from moving focus invisibly off the HUD.
-        Box(Modifier.fillMaxSize()) {
-            if (showCoverFallback) FrameCoverFallback(frameMetadata?.thumbnailUrl, scale)
-            FrameSlideDisplay(slides.current, isLandscape, scale)
-            slides.incoming?.let { incoming ->
-                FrameSlideDisplay(incoming, isLandscape, scale, Modifier.graphicsLayer { alpha = fade.value })
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (mvMode) {
+                if (shouldDecodeVideo && activePlayer != null) {
+                    FullscreenMvSurface(
+                        player = activePlayer,
+                        mediaId = frameMetadata?.id,
+                        onVideoFrameVisibilityChanged = { videoFrameVisible = it },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (!videoFrameVisible) {
+                    FrameCoverFallback(frameMetadata?.thumbnailUrl, ContentScale.Fit)
+                }
+            } else {
+                if (showCoverFallback) FrameCoverFallback(frameMetadata?.thumbnailUrl, scale)
+                FrameSlideDisplay(slides.current, isLandscape, scale)
+                slides.incoming?.let { incoming ->
+                    FrameSlideDisplay(incoming, isLandscape, scale, Modifier.graphicsLayer { alpha = fade.value })
+                }
             }
         }
-        val overlayOverlaysHidden = !showSettings && !showMediaBrowser && !showLyricsPicker
+        val overlayOverlaysHidden = !showSettings && !showMediaBrowser && !showLyricsPicker && !showQualityDialog
         val lyricsBottomPadding by animateDpAsState(
             targetValue = frameLyricsBottomClearance(
                 showControls = showControls,
@@ -407,7 +492,10 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
                     clockActive = foreground,
                     showSongInfo = state.settings.showSongInfo,
                     showLyrics = state.settings.showLyrics,
-                    canNavigatePhotos = uris.size > 1,
+                    canNavigatePhotos = !mvMode && uris.size > 1,
+                    mvMode = mvMode,
+                    musicVideoQuality = effectiveQuality,
+                    activeQualityLabel = activeQualityLabel,
                     primaryFocusRequester = topControlsFocus,
                     suppressAutoFocus = pendingProgressFocus || progressFocused,
                     hideFocusedLabel = progressFocused,
@@ -416,13 +504,24 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
                     onNextPhoto = { session.request(FramePlaybackCommand.NEXT) },
                     onHideControls = { showControls = false },
                     onSwitchLyrics = { showLyricsPicker = true },
+                    onShowLyrics = {
+                        val current = viewModel.state.value.settings
+                        viewModel.updateSettings(current.copy(showLyrics = true))
+                    },
+                    onToggleMvMode = {
+                        mvMode = !mvMode
+                        if (!mvMode) showQualityDialog = false
+                    },
+                    onOpenQualityPicker = { showQualityDialog = true },
                 )
-                val shownError = displayError
-                if (shownError != null) Text(stringResource(frameErrorMessage(shownError)), color = Color.White, style = MaterialTheme.typography.bodySmall)
-                else if (exhaustedAlarm) Text(stringResource(R.string.photo_frame_unreadable), color = Color.White)
-                else if (source == TvPhotoFrameViewModel.Source.TRANSFER && uris.isEmpty()) {
-                    Text(tvLocalizedString(R.string.tv_photo_pair_open_settings, R.string.tv_photo_pair_open_settings_zh_tw),
-                        color = Color.White)
+                if (!mvMode) {
+                    val shownError = displayError
+                    if (shownError != null) Text(stringResource(frameErrorMessage(shownError)), color = Color.White, style = MaterialTheme.typography.bodySmall)
+                    else if (exhaustedAlarm) Text(stringResource(R.string.photo_frame_unreadable), color = Color.White)
+                    else if (source == TvPhotoFrameViewModel.Source.TRANSFER && uris.isEmpty()) {
+                        Text(tvLocalizedString(R.string.tv_photo_pair_open_settings, R.string.tv_photo_pair_open_settings_zh_tw),
+                            color = Color.White)
+                    }
                 }
             }
         }
@@ -443,6 +542,22 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
                     }
                 }
             },
+            showLyrics = state.settings.showLyrics,
+            onToggleShowLyrics = {
+                val current = viewModel.state.value.settings
+                viewModel.updateSettings(current.copy(showLyrics = !current.showLyrics))
+            },
+        )
+    }
+    if (showQualityDialog) {
+        TvMvQualityDialog(
+            current = effectiveQuality,
+            availableQualities = selectableQualities,
+            onSelect = { selected ->
+                onMusicVideoQualityChange(selected)
+                showQualityDialog = false
+            },
+            onDismiss = { showQualityDialog = false },
         )
     }
     if (showMediaBrowser) {
@@ -502,6 +617,9 @@ private fun FrameOverlayContent(
     showSongInfo: Boolean,
     showLyrics: Boolean,
     canNavigatePhotos: Boolean,
+    mvMode: Boolean,
+    musicVideoQuality: MusicVideoQuality,
+    activeQualityLabel: String?,
     primaryFocusRequester: FocusRequester,
     suppressAutoFocus: Boolean,
     hideFocusedLabel: Boolean,
@@ -510,6 +628,9 @@ private fun FrameOverlayContent(
     onNextPhoto: () -> Unit,
     onHideControls: () -> Unit,
     onSwitchLyrics: () -> Unit,
+    onShowLyrics: () -> Unit,
+    onToggleMvMode: () -> Unit,
+    onOpenQualityPicker: () -> Unit,
 ) {
     val connection = LocalPlayerConnection.current
     val metadata = connection?.mediaMetadata?.collectAsStateWithLifecycle()?.value
@@ -536,12 +657,16 @@ private fun FrameOverlayContent(
     var vocalFeedbackTick by remember { mutableStateOf(0) }
     var vocalFeedbackText by remember { mutableStateOf<String?>(null) }
     var showVocalFeedback by remember { mutableStateOf(false) }
+    var modeFeedbackTick by remember { mutableStateOf(0) }
+    var modeFeedbackText by remember { mutableStateOf<String?>(null) }
+    var showModeFeedback by remember { mutableStateOf(false) }
     LaunchedEffect(currentSong?.song?.lyricsOffset) {
         currentSong?.song?.lyricsOffset?.let { offsetPreviewMs = it }
     }
     LaunchedEffect(offsetFeedbackTick) {
         if (offsetFeedbackTick > 0) {
             showVocalFeedback = false
+            showModeFeedback = false
             showOffsetFeedback = true
             delay(2_000L)
             showOffsetFeedback = false
@@ -550,9 +675,19 @@ private fun FrameOverlayContent(
     LaunchedEffect(vocalFeedbackTick) {
         if (vocalFeedbackTick > 0) {
             showOffsetFeedback = false
+            showModeFeedback = false
             showVocalFeedback = true
             delay(2_000L)
             showVocalFeedback = false
+        }
+    }
+    LaunchedEffect(modeFeedbackTick) {
+        if (modeFeedbackTick > 0) {
+            showOffsetFeedback = false
+            showVocalFeedback = false
+            showModeFeedback = true
+            delay(2_000L)
+            showModeFeedback = false
         }
     }
     fun adjustLyricsOffset(deltaMs: Int) {
@@ -585,6 +720,20 @@ private fun FrameOverlayContent(
         vocalReduction -> tvLocalizedString(R.string.photo_frame_vocal_switch_to_original, R.string.photo_frame_vocal_switch_to_original_zh_tw)
         else -> tvLocalizedString(R.string.photo_frame_vocal_switch_to_accompaniment, R.string.photo_frame_vocal_switch_to_accompaniment_zh_tw)
     }
+    val modeSlideshowLabel = tvLocalizedString(R.string.tv_frame_mode_slideshow, R.string.tv_frame_mode_slideshow_zh_tw)
+    val modeMvLabel = tvLocalizedString(R.string.tv_frame_mode_mv, R.string.tv_frame_mode_mv_zh_tw)
+    val modeMvNoVideoHint = tvLocalizedString(R.string.tv_frame_mv_no_video_hint, R.string.tv_frame_mv_no_video_hint_zh_tw)
+    val modeToggleLabel = if (mvMode) {
+        tvLocalizedString(R.string.tv_frame_switch_to_slideshow, R.string.tv_frame_switch_to_slideshow_zh_tw)
+    } else {
+        tvLocalizedString(R.string.tv_frame_switch_to_mv, R.string.tv_frame_switch_to_mv_zh_tw)
+    }
+    val qualityButtonText = activeQualityLabel ?: musicVideoQuality.label
+    val qualityFocusLabel = tvLocalizedString(
+        R.string.tv_frame_mv_resolution_label,
+        R.string.tv_frame_mv_resolution_label_zh_tw,
+        qualityButtonText,
+    )
     val offsetLabel = if (showOffsetFeedback) {
         val signed = if (offsetPreviewMs > 0) "+$offsetPreviewMs" else "$offsetPreviewMs"
         tvLocalizedString(R.string.frame_lyrics_offset_status, R.string.frame_lyrics_offset_status_zh_tw, signed)
@@ -633,6 +782,7 @@ private fun FrameOverlayContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(FRAME_ICON_SPACING_DP.dp * uiScale),
                 verticalArrangement = Arrangement.spacedBy(FRAME_ROW_SPACING_DP.dp * uiScale),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 FrameIcon(R.drawable.skip_previous, stringResource(R.string.photo_frame_previous), uiScale, enabled = canControl && canPrevious, onFocused = { focusedLabel = it }) { connection?.seekToPrevious() }
                 FrameIcon(
@@ -647,8 +797,24 @@ private fun FrameOverlayContent(
                 FrameIcon(R.drawable.skip_next, stringResource(R.string.photo_frame_next), uiScale, enabled = canControl && canNext, onFocused = { focusedLabel = it }) { connection?.seekToNext() }
                 FrameIcon(R.drawable.arrow_back, stringResource(R.string.photo_frame_previous_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onPreviousPhoto)
                 FrameIcon(R.drawable.arrow_forward, stringResource(R.string.photo_frame_next_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onNextPhoto)
+                FrameIcon(
+                    icon = R.drawable.lyrics,
+                    label = if (showLyrics) {
+                        stringResource(R.string.switch_lyrics_source)
+                    } else {
+                        tvLocalizedString(
+                            R.string.photo_frame_show_lyrics_action,
+                            R.string.photo_frame_show_lyrics_action_zh_tw,
+                        )
+                    },
+                    uiScale = uiScale,
+                    enabled = if (showLyrics) canControl else true,
+                    active = showLyrics,
+                    dimmed = !showLyrics,
+                    onFocused = { focusedLabel = it },
+                    onClick = { if (showLyrics) onSwitchLyrics() else onShowLyrics() },
+                )
                 if (showLyrics) {
-                    FrameIcon(R.drawable.lyrics, stringResource(R.string.switch_lyrics_source), uiScale, enabled = canControl, onFocused = { focusedLabel = it }, onClick = onSwitchLyrics)
                     FrameIcon(R.drawable.remove, tvLocalizedString(R.string.lyrics_offset_decrease, R.string.lyrics_offset_decrease_zh_tw), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(-50) })
                     FrameIcon(R.drawable.add, tvLocalizedString(R.string.lyrics_offset_increase, R.string.lyrics_offset_increase_zh_tw), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(50) })
                 }
@@ -669,6 +835,32 @@ private fun FrameOverlayContent(
                         vocalFeedbackTick++
                     },
                 )
+                FrameIcon(
+                    icon = if (mvMode) R.drawable.music_video else R.drawable.insert_photo,
+                    label = modeToggleLabel,
+                    uiScale = uiScale,
+                    active = mvMode,
+                    onFocused = { focusedLabel = it },
+                    onClick = {
+                        val nextMvMode = !mvMode
+                        onToggleMvMode()
+                        modeFeedbackText = when {
+                            nextMvMode && metadata?.isVideoSong != true -> modeMvNoVideoHint
+                            nextMvMode -> modeMvLabel
+                            else -> modeSlideshowLabel
+                        }
+                        modeFeedbackTick++
+                    },
+                )
+                if (mvMode && metadata?.isVideoSong == true) {
+                    TvFrameQualityPill(
+                        text = qualityButtonText,
+                        label = qualityFocusLabel,
+                        uiScale = uiScale,
+                        onFocused = { focusedLabel = it },
+                        onClick = onOpenQualityPicker,
+                    )
+                }
                 // Photo selection lives in the in-frame settings dialog; no shortcut here.
                 FrameIcon(
                     R.drawable.settings,
@@ -682,7 +874,11 @@ private fun FrameOverlayContent(
                 FrameIcon(R.drawable.fullscreen, hideControlsLabel, uiScale, onFocused = { focusedLabel = it }, onClick = onHideControls)
             }
         }
-        val statusPill = (if (showVocalFeedback) vocalFeedbackText else null) ?: offsetLabel ?: focusedLabel.takeUnless { hideFocusedLabel }
+        val statusPill =
+            (if (showModeFeedback) modeFeedbackText else null)
+                ?: (if (showVocalFeedback) vocalFeedbackText else null)
+                ?: offsetLabel
+                ?: focusedLabel.takeUnless { hideFocusedLabel }
         if (!statusPill.isNullOrBlank()) {
             androidx.compose.material3.Surface(
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
@@ -706,6 +902,7 @@ private fun FrameIcon(
     uiScale: Float,
     enabled: Boolean = true,
     active: Boolean = false,
+    dimmed: Boolean = false,
     autoFocus: Boolean = false,
     focusRequester: FocusRequester? = null,
     onFocused: (String) -> Unit,
@@ -733,10 +930,10 @@ private fun FrameIcon(
             }
             .then(if (focused) Modifier.border(3.dp, Color.White, androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) else Modifier),
         colors = IconButtonDefaults.iconButtonColors(
-            containerColor = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f) else Color.Transparent,
+            containerColor = Color.Transparent,
             contentColor = when {
-                active -> MaterialTheme.colorScheme.primary
-                focused -> Color.White
+                active || focused -> Color.White
+                dimmed -> Color.White.copy(alpha = 0.42f)
                 else -> Color.White.copy(alpha = 0.85f)
             },
             disabledContentColor = Color.White.copy(alpha = 0.38f),
@@ -749,6 +946,129 @@ private fun FrameIcon(
                 .offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp),
         )
     }
+}
+
+@Composable
+private fun TvFrameQualityPill(
+    text: String,
+    label: String,
+    uiScale: Float,
+    onFocused: (String) -> Unit,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(focused, label) {
+        if (focused) onFocused(label)
+    }
+    val shape = RoundedCornerShape(10.dp)
+    val textShadow = remember {
+        Shadow(
+            color = Color.Black.copy(alpha = 0.75f),
+            offset = Offset(0f, 1.5f),
+            blurRadius = 4f,
+        )
+    }
+    Surface(
+        onClick = onClick,
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = Color.White,
+        border = if (focused) BorderStroke(3.dp, Color.White) else null,
+        modifier = Modifier
+            .offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp)
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused(label)
+            },
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(
+                horizontal = 10.dp * uiScale,
+                vertical = 4.dp * uiScale,
+            ),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = MaterialTheme.typography.labelLarge.fontSize * uiScale.coerceAtMost(1.5f),
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeight = TextUnit.Unspecified,
+                    shadow = textShadow,
+                ),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvMvQualityDialog(
+    current: MusicVideoQuality,
+    availableQualities: List<MusicVideoQuality>,
+    onSelect: (MusicVideoQuality) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val selectedFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { selectedFocus.requestFocus() }
+    }
+    val buttonShape = RoundedCornerShape(12.dp)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                tvLocalizedString(
+                    R.string.tv_frame_mv_resolution_title,
+                    R.string.tv_frame_mv_resolution_title_zh_tw,
+                ),
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                availableQualities.forEach { quality ->
+                    val selected = quality == current
+                    val focusModifier =
+                        if (selected) Modifier.focusRequester(selectedFocus) else Modifier
+                    OutlinedButton(
+                        onClick = { onSelect(quality) },
+                        shape = buttonShape,
+                        border = BorderStroke(
+                            if (selected) 3.dp else 1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .then(focusModifier)
+                            .tvFocusRing(shape = buttonShape),
+                    ) {
+                        Text(
+                            text = quality.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = buttonShape,
+                modifier = Modifier.heightIn(min = 48.dp).tvFocusRing(shape = buttonShape),
+            ) {
+                Text(stringResource(R.string.photo_frame_cancel))
+            }
+        },
+    )
 }
 
 private fun isFrameRevealKey(keyCode: Int): Boolean = when (keyCode) {

@@ -97,6 +97,8 @@ import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.strategy.ContentHints
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.WatchEndpoint
+import com.metrolist.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_ATV
+import com.metrolist.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_OMV
 import com.metrolist.lastfm.LastFM
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
@@ -143,6 +145,7 @@ import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.MusicVideoPlaybackKey
 import com.metrolist.music.constants.MusicVideoQuality
 import com.metrolist.music.constants.MusicVideoQualityKey
+import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.constants.HistoryDuration
 import com.metrolist.music.constants.LastFMUseNowPlaying
 import com.metrolist.music.constants.MediaSessionConstants
@@ -196,6 +199,7 @@ import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.extensions.toPersistQueue
 import com.metrolist.music.extensions.toQueue
+import com.metrolist.music.extensions.withUpdatedMetadata
 import com.metrolist.music.lyrics.LyricsHelper
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.PersistPlayerState
@@ -214,6 +218,7 @@ import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import com.metrolist.music.playback.queues.filterExplicit
 import com.metrolist.music.playback.queues.filterVideoSongs
+import com.metrolist.music.playback.queues.filterVideoSongsOnly
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.utils.CoilBitmapLoader
@@ -281,6 +286,7 @@ private const val INSTANT_SILENCE_SKIP_STEP_MS = 15_000L
 private const val INSTANT_SILENCE_SKIP_SETTLE_MS = 350L
 private const val VIDEO_CACHE_KEY_SUFFIX = "#video"
 private const val VIDEO_RESOLUTION_FAILURE_TTL_MS = 30_000L
+private const val VIDEO_TYPE_LOOKUP_FAILURE_COOLDOWN_MS = 5 * 60_000L
 private const val AUDIO_RESOLVE_LOCK_WAIT_MS = 3_000L
 
 internal fun resolveVideoCacheHitLength(
@@ -561,7 +567,11 @@ class MusicService :
     @Volatile
     private var cachedHideVideoSongs = false
     @Volatile
+    private var cachedVideoSongsOnly = false
+    @Volatile
     private var cachedMusicVideoPlayback = false
+    // Active Photo Frame KTV screens explicitly switched to MV mode (ref-counted by screen token).
+    private val frameMvModeTokens = VideoRenderTokenRegistry()
     @Volatile
     private var cachedMusicVideoQuality: MusicVideoQuality = MusicVideoQuality.P480
     // Active foreground UI surfaces rendering video frames (e.g. Thumbnail vs. MvKtvScreen).
@@ -571,6 +581,9 @@ class MusicService :
     @Volatile
     private var videoRenderDisableJob: Job? = null
     val currentVideoQualityLabel = MutableStateFlow<String?>(null)
+    val currentAvailableVideoQualities = MutableStateFlow<List<MusicVideoQuality>>(emptyList())
+    private val availableVideoQualitiesByMediaId =
+        java.util.concurrent.ConcurrentHashMap<String, List<MusicVideoQuality>>()
     @Volatile
     private var cachedAudioOffload = false
     @Volatile
@@ -652,6 +665,33 @@ class MusicService :
     // Media ids whose current MediaItem metadata says they are video songs. Updated on the
     // player thread, read by the DataSource resolver on its own thread.
     private val videoMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Media ids confirmed as video songs via Room or player metadata so main-thread checks never
+    // need synchronous database reads even after refreshVideoMediaIds() rescans the timeline.
+    private val dbConfirmedVideoMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Media ids already read from Room with isVideo=false so we don't repeat Room reads.
+    private val dbKnownNonVideoMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Media ids whose async Room video-flag check is currently running.
+    private val dbVideoLookupInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Tracks mediaIds whose authoritative musicVideoType has been verified against player metadata
+    // in this session so audio-only tracks are not re-queried on every chunk resolution.
+    private val videoTypeCheckedMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Per-mediaId backoff timestamps after failed video-type metadata lookups to prevent tight
+    // retry loops on chunk reads or unstable connections.
+    private val videoTypeLookupCooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    // Authoritative musicVideoType values discovered via player metadata so subsequent timeline
+    // syncs and MediaItem rebuilds never regress a corrected MV back to null/audio-only.
+    private val correctedMusicVideoTypes = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun syncCurrentMediaMetadataFromPlayer() {
+        val meta = player.currentMetadata
+        val corrected = meta?.id?.let { correctedMusicVideoTypes[it] }
+        currentMediaMetadata.value =
+            if (meta != null && corrected != null && meta.musicVideoType != corrected) {
+                meta.copy(musicVideoType = corrected)
+            } else {
+                meta
+            }
+    }
     // Tracks mediaIds for which a recoverSong() coroutine is currently in flight.
     //
     // resolveDataSpec() (createDataSourceFactory()) calls recoverSong() on every
@@ -1369,13 +1409,25 @@ class MusicService :
         }
         scope.launch {
             dataStore.data
+                .map { it[VideoSongsOnlyKey] ?: false }
+                .distinctUntilChanged()
+                .collect { cachedVideoSongsOnly = it }
+        }
+        scope.launch {
+            dataStore.data
                 .map { it[MusicVideoPlaybackKey] ?: false }
                 .distinctUntilChanged()
                 .collect { enabled ->
                     val previous = cachedMusicVideoPlayback
+                    val wasEffectivelyEnabled = isMusicVideoPlaybackEnabled()
                     cachedMusicVideoPlayback = enabled
-                    if (previous != enabled) {
-                        if (!enabled) currentVideoQualityLabel.value = null
+                    val nowEffectivelyEnabled = isMusicVideoPlaybackEnabled()
+                    if (previous != enabled && nowEffectivelyEnabled != wasEffectivelyEnabled) {
+                        if (!nowEffectivelyEnabled) {
+                            currentVideoQualityLabel.value = null
+                            currentAvailableVideoQualities.value = emptyList()
+                        }
+                        applyVideoTrackSelection()
                         applyPlaybackAudioRouting()
                         // A song already playing keeps its audio-only stream until re-prepared,
                         // so reload the current item when the mode changes for it.
@@ -1398,7 +1450,7 @@ class MusicService :
                         videoResolutionFailureCache.clear()
                         videoUrlRetryAttemptedMediaIds.clear()
                         videoAudioFallbackMediaIds.clear()
-                        if (playerInitialized.value && cachedMusicVideoPlayback) {
+                        if (playerInitialized.value && isMusicVideoPlaybackEnabled()) {
                             reloadCurrentMediaItemForVideoMode()
                         }
                     }
@@ -1639,7 +1691,7 @@ class MusicService :
         val offload = effectivePrefs?.get(AudioOffload) ?: false
         val crossfade = effectivePrefs?.get(CrossfadeEnabledKey) ?: false
         player.setOffloadEnabled(if (crossfade || vocalReductionEnabled) false else offload)
-        player.setVideoTrackEnabled(isVideoRenderEffectivelyActive() && cachedMusicVideoPlayback && !isAndroidTv(this))
+        player.setVideoTrackEnabled(isVideoRenderEffectivelyActive() && isMusicVideoPlaybackEnabled())
         player.skipSilenceEnabled = skipSilence
         player.addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
 
@@ -1958,33 +2010,125 @@ class MusicService :
 
         if (mediaMetadata == null && song == null) return
 
+        val initialVideoDetails = playbackData?.videoDetails
+        val networkAvailable = isNetworkAvailable()
+        val needsDurationLookup =
+            networkAvailable &&
+                song?.song?.duration?.takeIf { it != -1 } == null &&
+                mediaMetadata?.duration?.takeIf { it != -1 } == null &&
+                initialVideoDetails?.lengthSeconds == null
+        val inVideoTypeCooldown =
+            (videoTypeLookupCooldownUntil[mediaId] ?: 0L) > System.currentTimeMillis()
+        val attemptedVideoTypeLookup =
+            networkAvailable &&
+                isMusicVideoPlaybackEnabled() &&
+                song != null &&
+                !song.song.isVideo &&
+                initialVideoDetails?.musicVideoType.isNullOrBlank() &&
+                mediaMetadata?.musicVideoType.isNullOrBlank() &&
+                !inVideoTypeCooldown &&
+                videoTypeCheckedMediaIds.add(mediaId)
+
+        val fetchedVideoDetails =
+            if (needsDurationLookup || attemptedVideoTypeLookup) {
+                val result = YTPlayerUtils.playerResponseForMetadata(mediaId)
+                if (attemptedVideoTypeLookup) {
+                    val fetchedType = result.getOrNull()?.videoDetails?.musicVideoType
+                    if (result.isFailure || fetchedType.isNullOrBlank()) {
+                        videoTypeCheckedMediaIds.remove(mediaId)
+                        videoTypeLookupCooldownUntil[mediaId] =
+                            System.currentTimeMillis() + VIDEO_TYPE_LOOKUP_FAILURE_COOLDOWN_MS
+                    } else {
+                        videoTypeLookupCooldownUntil.remove(mediaId)
+                    }
+                }
+                result.getOrNull()?.videoDetails
+            } else {
+                null
+            }
+        val resolvedVideoDetails = fetchedVideoDetails ?: initialVideoDetails
+        val resolvedMusicVideoType =
+            resolvedVideoDetails?.musicVideoType?.takeIf { it.isNotBlank() }
+                ?: initialVideoDetails?.musicVideoType?.takeIf { it.isNotBlank() }
+        if (resolvedMusicVideoType != null) {
+            videoTypeCheckedMediaIds.add(mediaId)
+            correctedMusicVideoTypes[mediaId] = resolvedMusicVideoType
+        }
+        val resolvedIsVideo = resolvedMusicVideoType?.let { it != MUSIC_VIDEO_TYPE_ATV }
+        val effectiveMetadata =
+            if (mediaMetadata != null && resolvedMusicVideoType != null &&
+                mediaMetadata.musicVideoType != resolvedMusicVideoType
+            ) {
+                mediaMetadata.copy(musicVideoType = resolvedMusicVideoType)
+            } else {
+                mediaMetadata
+            }
+
         val duration =
             song?.song?.duration?.takeIf { it != -1 }
                 ?: mediaMetadata?.duration?.takeIf { it != -1 }
-                ?: (
-                    playbackData?.videoDetails ?: YTPlayerUtils
-                        .playerResponseForMetadata(mediaId)
-                        .getOrNull()
-                        ?.videoDetails
-                )?.lengthSeconds?.toInt()
+                ?: resolvedVideoDetails?.lengthSeconds?.toInt()
                 ?: -1
 
         database.query {
-            if (song == null && mediaMetadata != null) {
-                insert(mediaMetadata.copy(duration = duration))
+            if (song == null && effectiveMetadata != null) {
+                insert(effectiveMetadata.copy(duration = duration))
             } else if (song != null) {
                 var updatedSong = song.song
                 if (song.song.duration == -1) {
                     updatedSong = updatedSong.copy(duration = duration)
                 }
-                if (mediaMetadata != null && song.song.isVideo != mediaMetadata.isVideoSong) {
-                    updatedSong = updatedSong.copy(isVideo = mediaMetadata.isVideoSong)
+                val targetIsVideo =
+                    resolvedIsVideo
+                        ?: if (effectiveMetadata?.musicVideoType != null) effectiveMetadata.isVideoSong else null
+                if (targetIsVideo != null && song.song.isVideo != targetIsVideo) {
+                    updatedSong = updatedSong.copy(isVideo = targetIsVideo)
                 }
                 if (updatedSong != song.song) {
                     update(updatedSong)
                 }
-                if (mediaMetadata != null) {
-                    syncLocalizedMetadata(updatedSong, mediaMetadata)
+                if (effectiveMetadata != null) {
+                    syncLocalizedMetadata(updatedSong, effectiveMetadata)
+                }
+            }
+        }
+
+        if (resolvedIsVideo == true) {
+            dbKnownNonVideoMediaIds.remove(mediaId)
+            dbConfirmedVideoMediaIds.add(mediaId)
+            videoMediaIds.add(mediaId)
+        } else if (resolvedIsVideo == false) {
+            dbConfirmedVideoMediaIds.remove(mediaId)
+            dbKnownNonVideoMediaIds.add(mediaId)
+            videoMediaIds.remove(mediaId)
+        }
+
+        if (effectiveMetadata != null && resolvedMusicVideoType != null &&
+            mediaMetadata?.musicVideoType != resolvedMusicVideoType
+        ) {
+            withContext(Dispatchers.Main) {
+                val currentPlayer = runCatching { player }.getOrNull()
+                val index = currentPlayer?.currentMediaItemIndex ?: C.INDEX_UNSET
+                val currentItem = currentPlayer?.currentMediaItem
+                if (currentPlayer != null && index != C.INDEX_UNSET && currentItem?.mediaId == mediaId) {
+                    val updatedItem = currentItem.withUpdatedMetadata(effectiveMetadata)
+                    currentMediaMetadata.value = effectiveMetadata
+                    if (resolvedIsVideo == true && isMusicVideoPlaybackEnabled() && videoRenderTokens.isActive()) {
+                        activeVideoTargetMediaId = mediaId
+                        val desired = desiredVideoStateFor(updatedItem, allowVideo = true)
+                        if (desired.attached && builtMediaSourceState[mediaId] != desired) {
+                            val position = currentPlayer.currentPosition.coerceAtLeast(0L)
+                            val wasPlaying = currentPlayer.playWhenReady
+                            Timber.tag(TAG).i(
+                                "Corrected musicVideoType=$resolvedMusicVideoType for $mediaId; upgrading to MergingMediaSource (${desired.qualityName})",
+                            )
+                            replaceMediaItemForVideoState(currentPlayer, index, updatedItem)
+                            currentPlayer.seekTo(index, position)
+                            currentPlayer.prepare()
+                            if (wasPlaying) currentPlayer.play()
+                            applyPlaybackAudioRouting()
+                        }
+                    }
                 }
             }
         }
@@ -2231,6 +2375,7 @@ class MusicService :
                             .getInitialStatus()
                             .filterExplicit(dataStore.get(HideExplicitKey, false))
                             .filterVideoSongs(hideVideoSongsForQueue())
+                            .filterVideoSongsOnly(videoSongsOnlyForQueue())
                     }
                 if (!playbackRequestTracker.isActive(requestToken) || currentQueue !== queue) {
                     return@launch
@@ -2281,6 +2426,7 @@ class MusicService :
         seed: MediaMetadata,
     ): MediaSession.MediaItemsWithStartPosition? {
         val radioQueue = YouTubeQueue.radio(seed)
+        val videoSongsOnly = videoSongsOnlyForQueue()
         val initialStatus =
             try {
                 withContext(Dispatchers.IO) {
@@ -2299,7 +2445,7 @@ class MusicService :
         val plan =
             buildVoiceRadioMediaPlan(
                 seed = seed.toMediaItem(),
-                radioItems = initialStatus.items,
+                radioItems = initialStatus.items.filterVideoSongsOnly(videoSongsOnly),
             )
         withContext(Dispatchers.Main.immediate) {
             resetPlaybackRecoveryForUserAction()
@@ -2342,6 +2488,7 @@ class MusicService :
                     )
 
                 try {
+                    val videoSongsOnly = videoSongsOnlyForQueue()
                     val initialStatus =
                         withContext(Dispatchers.IO) {
                             radioQueue
@@ -2360,9 +2507,11 @@ class MusicService :
                     }
 
                     val radioItems =
-                        initialStatus.items.filter { item ->
-                            item.mediaId != currentMediaId
-                        }
+                        initialStatus.items
+                            .filter { item ->
+                                item.mediaId != currentMediaId
+                            }
+                            .filterVideoSongsOnly(videoSongsOnly)
 
                     if (radioItems.isNotEmpty()) {
                         replaceUpcomingItemsWithRadio(
@@ -2397,6 +2546,7 @@ class MusicService :
                                 ?.map { it.toMediaItem() }
                                 ?.filterExplicit(cachedHideExplicit)
                                 ?.filterVideoSongs(cachedHideVideoSongs)
+                                ?.filterVideoSongsOnly(cachedVideoSongsOnly)
                                 .orEmpty()
 
                         if (radioItems.isNotEmpty()) {
@@ -2657,7 +2807,7 @@ class MusicService :
                 database.query {
                     update(it.song.toggleLibrary())
                 }
-                currentMediaMetadata.value = player.currentMetadata
+                syncCurrentMediaMetadataFromPlayer()
             }
         }
     }
@@ -2698,7 +2848,7 @@ class MusicService :
                         )
                     }
                 }
-                currentMediaMetadata.value = player.currentMetadata
+                syncCurrentMediaMetadataFromPlayer()
             }
         }
     }
@@ -2744,7 +2894,7 @@ class MusicService :
                 ),
             )
         }
-        currentMediaMetadata.value = player.currentMetadata
+        syncCurrentMediaMetadataFromPlayer()
 
         // Sync with YouTube (handles login check internally)
         val setVideoId = if (isCurrentlySaved) database.getSetVideoId(songEntity.id)?.setVideoId else null
@@ -3022,6 +3172,7 @@ class MusicService :
                                             queue.nextPage()
                                                 .filterExplicit(cachedHideExplicit)
                                                 .filterVideoSongs(cachedHideVideoSongs)
+                                                .filterVideoSongsOnly(cachedVideoSongsOnly)
                                         isRadio = isRadio || (queue is YouTubeQueue && queue.isRadioQueue)
                                         playableItems =
                                             noveltyFilter.select(pageItems)
@@ -3041,7 +3192,8 @@ class MusicService :
                                                         noveltyFilter.select(
                                                             radioItems
                                                                 .filterExplicit(cachedHideExplicit)
-                                                                .filterVideoSongs(cachedHideVideoSongs),
+                                                                .filterVideoSongs(cachedHideVideoSongs)
+                                                                .filterVideoSongsOnly(cachedVideoSongsOnly),
                                                         )
                                                     if (playableItems.isNotEmpty() ||
                                                         !radioQueue.hasNextPage() ||
@@ -3269,14 +3421,24 @@ class MusicService :
             // A duplicate copy of the same mediaId in the queue was built audio-only when queued.
             builtMediaSourceState.remove(nextId)
         }
+        val isVideoItem =
+            nextId != null && (mediaItem?.metadata?.isVideoSong == true || isVideoMediaId(nextId))
         currentVideoQualityLabel.value =
-            if (mediaItem?.metadata?.isVideoSong == true && nextId != null) {
+            if (isMusicVideoPlaybackEnabled() && isVideoItem) {
                 videoUrlCache[videoUrlCacheKey(nextId, cachedMusicVideoQuality)]?.qualityLabel
             } else {
                 null
             }
-        if (mediaItem?.metadata?.isVideoSong == true) {
+        currentAvailableVideoQualities.value =
+            if (isMusicVideoPlaybackEnabled() && isVideoItem) {
+                availableVideoQualitiesByMediaId[nextId].orEmpty()
+            } else {
+                emptyList()
+            }
+        if (isVideoItem) {
             ensureCurrentVideoSourceAttachedIfNeeded()
+        } else if (nextId != null) {
+            verifyVideoStatusAsyncIfNeeded(nextId, mediaItem.metadata?.musicVideoType)
         }
 
         previousEpisodeId?.let { episodeId ->
@@ -3482,7 +3644,7 @@ class MusicService :
             }
         }
         if (events.containsAny(EVENT_TIMELINE_CHANGED, EVENT_POSITION_DISCONTINUITY)) {
-            currentMediaMetadata.value = player.currentMetadata
+            syncCurrentMediaMetadataFromPlayer()
         }
         if (events.containsAny(EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
             scheduleNextTracksPrefetch()
@@ -4649,11 +4811,51 @@ class MusicService :
     }
 
     /**
+     * Whether MV video attachment/decoding is currently allowed:
+     * - Phone / head unit: enabled by [MusicVideoPlaybackKey] OR while a Photo Frame KTV screen is switched to MV mode.
+     * - Android TV: audio-only everywhere except while TV Photo Frame KTV is explicitly switched to MV mode.
+     */
+    private fun isMusicVideoPlaybackEnabled(): Boolean {
+        val frameActive = frameMvModeTokens.isActive()
+        return if (isAndroidTv(this)) frameActive else (cachedMusicVideoPlayback || frameActive)
+    }
+
+    fun acquireFrameMvMode(token: String) {
+        val wasEnabled = isMusicVideoPlaybackEnabled()
+        frameMvModeTokens.acquire(token)
+        val nowEnabled = isMusicVideoPlaybackEnabled()
+        if (nowEnabled != wasEnabled) {
+            applyVideoTrackSelection()
+            applyPlaybackAudioRouting()
+            if (nowEnabled && playerInitialized.value) {
+                ensureCurrentVideoSourceAttachedIfNeeded()
+            }
+        }
+    }
+
+    fun releaseFrameMvMode(token: String) {
+        val wasEnabled = isMusicVideoPlaybackEnabled()
+        frameMvModeTokens.release(token)
+        val nowEnabled = isMusicVideoPlaybackEnabled()
+        if (nowEnabled != wasEnabled) {
+            if (!nowEnabled) {
+                if (!videoRenderTokens.isActive()) {
+                    cancelPendingVideoRenderDisable()
+                }
+                currentVideoQualityLabel.value = null
+                currentAvailableVideoQualities.value = emptyList()
+            }
+            applyVideoTrackSelection()
+            applyPlaybackAudioRouting()
+        }
+    }
+
+    /**
      * Skip dual-player crossfade when active foreground MV playback involves either the outgoing
      * or incoming track, preventing UIS7862 dual-decoder contention and post-swap MV rebuffering.
      */
     private fun shouldSkipCrossfadeForActiveMusicVideo(): Boolean {
-        if (!cachedMusicVideoPlayback || isAndroidTv(this) || !isVideoRenderEffectivelyActive()) return false
+        if (!isMusicVideoPlaybackEnabled() || !isVideoRenderEffectivelyActive()) return false
         return isCurrentItemVideoSong() || isNextItemVideoSong()
     }
 
@@ -4676,6 +4878,9 @@ class MusicService :
      */
     private suspend fun hideVideoSongsForQueue(): Boolean =
         dataStore.shouldHideVideoSongsInApp()
+
+    private suspend fun videoSongsOnlyForQueue(): Boolean =
+        dataStore.get(VideoSongsOnlyKey, false)
 
     private fun isVideoRenderEffectivelyActive(): Boolean =
         videoRenderTokens.isActive() || videoRenderDisableJob?.isActive == true
@@ -4733,7 +4938,7 @@ class MusicService :
         mediaItem: MediaItem,
         allowVideo: Boolean,
     ): AttachedVideoState {
-        if (!allowVideo || !cachedMusicVideoPlayback || isAndroidTv(this) || !isVideoRenderEffectivelyActive()) {
+        if (!allowVideo || !isMusicVideoPlaybackEnabled() || !isVideoRenderEffectivelyActive()) {
             return AttachedVideoState(attached = false)
         }
         val mediaId = mediaItem.mediaId
@@ -4761,27 +4966,49 @@ class MusicService :
      * MergingMediaSource attaches cleanly.
      */
     private fun ensureCurrentVideoSourceAttachedIfNeeded() {
-        if (!playerInitialized.value || !cachedMusicVideoPlayback || isAndroidTv(this)) return
+        if (!playerInitialized.value || !isMusicVideoPlaybackEnabled()) return
         if (!videoRenderTokens.isActive()) return
         val currentPlayer = runCatching { player }.getOrNull() ?: return
         val item = currentPlayer.currentMediaItem ?: return
         activeVideoTargetMediaId = item.mediaId
         val desired = desiredVideoStateFor(item, allowVideo = true)
-        if (!desired.attached) return
+        if (!desired.attached) {
+            if (item.metadata?.isVideoSong != true && !isVideoMediaId(item.mediaId)) {
+                verifyVideoStatusAsyncIfNeeded(item.mediaId, item.metadata?.musicVideoType)
+            }
+            return
+        }
         if (builtMediaSourceState[item.mediaId] == desired) return
         val index = currentPlayer.currentMediaItemIndex
         if (index == C.INDEX_UNSET) return
         val position = currentPlayer.currentPosition.coerceAtLeast(0L)
         val wasPlaying = currentPlayer.playWhenReady
-        Timber.tag(TAG).i("Upgrading current MV item ${item.mediaId} to MergingMediaSource (${desired.qualityName})")
-        replaceMediaItemForVideoState(currentPlayer, index, item)
+        val itemMeta = item.metadata
+        val resolvedType =
+            if (itemMeta != null && !itemMeta.isVideoSong && isVideoMediaId(item.mediaId)) {
+                correctedMusicVideoTypes[item.mediaId] ?: MUSIC_VIDEO_TYPE_OMV
+            } else {
+                null
+            }
+        val upgradedItem =
+            if (resolvedType != null && itemMeta != null) {
+                item.withUpdatedMetadata(itemMeta.copy(musicVideoType = resolvedType))
+            } else {
+                item
+            }
+        Timber.tag(TAG).i("Upgrading current MV item ${upgradedItem.mediaId} to MergingMediaSource (${desired.qualityName})")
+        replaceMediaItemForVideoState(currentPlayer, index, upgradedItem)
         currentPlayer.seekTo(index, position)
         currentPlayer.prepare()
         if (wasPlaying) currentPlayer.play()
+        if (resolvedType != null && itemMeta != null) {
+            currentMediaMetadata.value = itemMeta.copy(musicVideoType = resolvedType)
+            applyPlaybackAudioRouting()
+        }
     }
 
     private fun applyVideoTrackSelection() {
-        val enableVideo = isVideoRenderEffectivelyActive() && cachedMusicVideoPlayback && !isAndroidTv(this)
+        val enableVideo = isVideoRenderEffectivelyActive() && isMusicVideoPlaybackEnabled()
         runCatching { player }.getOrNull()?.setVideoTrackEnabled(enableVideo)
         // Never spin up a second hardware video decoder on secondaryPlayer during crossfade.
         secondaryPlayer?.setVideoTrackEnabled(false)
@@ -4833,6 +5060,7 @@ class MusicService :
         videoAudioFallbackMediaIds.add(mediaId)
         videoResolutionFailureCache[mediaId] = System.currentTimeMillis() + VIDEO_RESOLUTION_FAILURE_TTL_MS
         currentVideoQualityLabel.value = null
+        currentAvailableVideoQualities.value = emptyList()
         val currentPlayer = runCatching { player }.getOrNull() ?: return
         val item = currentPlayer.currentMediaItem ?: return
         if (item.mediaId != mediaId) return
@@ -4855,7 +5083,7 @@ class MusicService :
         } catch (_: Exception) {
             return
         }
-        val isVideo = cachedMusicVideoPlayback && isCurrentItemVideoSong()
+        val isVideo = isMusicVideoPlaybackEnabled() && isCurrentItemVideoSong()
         currentPlayer.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -4877,16 +5105,65 @@ class MusicService :
         }
         for (index in 0 until currentPlayer.mediaItemCount) {
             val item = currentPlayer.getMediaItemAt(index)
-            if (item.metadata?.isVideoSong == true) videoMediaIds.add(item.mediaId)
+            if (item.metadata?.isVideoSong == true || item.mediaId in dbConfirmedVideoMediaIds) {
+                videoMediaIds.add(item.mediaId)
+            }
         }
     }
 
     private fun isVideoMediaId(mediaId: String): Boolean {
-        if (!cachedMusicVideoPlayback || isAndroidTv(this)) return false
-        if (mediaId in videoMediaIds) return true
-        return runBlocking(Dispatchers.IO) {
-            database.song(mediaId).first()?.song?.isVideo
-        } == true
+        if (!isMusicVideoPlaybackEnabled()) return false
+        if (mediaId in videoMediaIds || mediaId in dbConfirmedVideoMediaIds) return true
+        return correctedMusicVideoTypes[mediaId]?.let { it != MUSIC_VIDEO_TYPE_ATV } == true
+    }
+
+    /**
+     * Asynchronously checks Room (and, if stale and online, YouTube player metadata) for tracks
+     * whose [MediaMetadata] lacks a video flag so main-thread callers never block on Room reads.
+     */
+    private fun verifyVideoStatusAsyncIfNeeded(
+        mediaId: String,
+        metadataMusicVideoType: String?,
+    ) {
+        if (mediaId.isBlank() || !isMusicVideoPlaybackEnabled()) return
+        if (isVideoMediaId(mediaId)) return
+        if (mediaId in dbKnownNonVideoMediaIds) {
+            if (metadataMusicVideoType.isNullOrBlank() &&
+                isNetworkAvailable() &&
+                mediaId !in videoTypeCheckedMediaIds &&
+                (videoTypeLookupCooldownUntil[mediaId] ?: 0L) <= System.currentTimeMillis()
+            ) {
+                recoverSongDeduped(mediaId)
+            }
+            return
+        }
+        if (!dbVideoLookupInFlight.add(mediaId)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val dbIsVideo = runCatching { database.song(mediaId).first()?.song?.isVideo }.getOrNull()
+                if (dbIsVideo == true) {
+                    dbKnownNonVideoMediaIds.remove(mediaId)
+                    dbConfirmedVideoMediaIds.add(mediaId)
+                    videoMediaIds.add(mediaId)
+                    withContext(Dispatchers.Main) {
+                        if (isMusicVideoPlaybackEnabled() && videoRenderTokens.isActive()) {
+                            ensureCurrentVideoSourceAttachedIfNeeded()
+                        }
+                    }
+                } else if (dbIsVideo == false) {
+                    dbKnownNonVideoMediaIds.add(mediaId)
+                    if (metadataMusicVideoType.isNullOrBlank() &&
+                        isNetworkAvailable() &&
+                        mediaId !in videoTypeCheckedMediaIds &&
+                        (videoTypeLookupCooldownUntil[mediaId] ?: 0L) <= System.currentTimeMillis()
+                    ) {
+                        recoverSongDeduped(mediaId)
+                    }
+                }
+            } finally {
+                dbVideoLookupInFlight.remove(mediaId)
+            }
+        }
     }
 
     /** Re-prepares the current video song so a settings change takes effect immediately. */
@@ -4897,7 +5174,10 @@ class MusicService :
             return
         }
         val item = currentPlayer.currentMediaItem ?: return
-        if (item.metadata?.isVideoSong != true) return
+        if (item.metadata?.isVideoSong != true && !isVideoMediaId(item.mediaId)) {
+            verifyVideoStatusAsyncIfNeeded(item.mediaId, item.metadata?.musicVideoType)
+            return
+        }
         val mediaId = item.mediaId
         val position = currentPlayer.currentPosition
         val index = currentPlayer.currentMediaItemIndex
@@ -5012,6 +5292,9 @@ class MusicService :
                 videoUrlCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let { cached ->
                     if (currentMediaMetadata.value?.id == mediaId || lastTransitionedMediaId == mediaId) {
                         currentVideoQualityLabel.value = cached.qualityLabel
+                        availableVideoQualitiesByMediaId[mediaId]?.let {
+                            currentAvailableVideoQualities.value = it
+                        }
                     }
                     // Do not truncate to CHUNK_LENGTH on a non-cached ProgressiveMediaPeriod:
                     // capping length to 512 KB triggers EOFException mid-frame on every chunk,
@@ -5053,8 +5336,14 @@ class MusicService :
                     videoData.audioPlaybackData?.let { audioPlayback ->
                         cacheResolvedAudioPlayback(mediaId, audioPlayback)
                     }
+                    if (videoData.availableVideoQualities.isNotEmpty()) {
+                        availableVideoQualitiesByMediaId[mediaId] = videoData.availableVideoQualities
+                    }
                     if (currentMediaMetadata.value?.id == mediaId || lastTransitionedMediaId == mediaId) {
                         currentVideoQualityLabel.value = qualityLabel
+                        if (videoData.availableVideoQualities.isNotEmpty()) {
+                            currentAvailableVideoQualities.value = videoData.availableVideoQualities
+                        }
                     }
                     return@withLock dataSpec.withUri(videoData.streamUrl.toUri())
                 }
@@ -5117,6 +5406,12 @@ class MusicService :
                     }
                 }
 
+                val song = runBlocking(Dispatchers.IO) { database.songEntity(mediaId) }
+                if (song?.isVideo == true) {
+                    dbConfirmedVideoMediaIds.add(mediaId)
+                    videoMediaIds.add(mediaId)
+                }
+
                 val requestedVideoQuality =
                     if (mediaId == activeVideoTargetMediaId &&
                         isVideoRenderEffectivelyActive() &&
@@ -5134,7 +5429,6 @@ class MusicService :
                 )
                 val playbackData =
                     runBlocking(Dispatchers.IO) {
-                        val song = database.songEntity(mediaId)
                         YTPlayerUtils.playerResponseForPlayback(
                             mediaId,
                             audioQuality = audioQuality,
@@ -5194,8 +5488,14 @@ class MusicService :
                         expiresAtMs = expiresAtMs,
                         qualityLabel = qualityLabel,
                     )
+                    if (nonNullPlayback.availableVideoQualities.isNotEmpty()) {
+                        availableVideoQualitiesByMediaId[mediaId] = nonNullPlayback.availableVideoQualities
+                    }
                     if (currentMediaMetadata.value?.id == mediaId || lastTransitionedMediaId == mediaId) {
                         currentVideoQualityLabel.value = qualityLabel
+                        if (nonNullPlayback.availableVideoQualities.isNotEmpty()) {
+                            currentAvailableVideoQualities.value = nonNullPlayback.availableVideoQualities
+                        }
                     }
                 }
 

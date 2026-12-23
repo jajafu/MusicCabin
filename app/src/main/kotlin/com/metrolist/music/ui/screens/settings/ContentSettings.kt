@@ -47,6 +47,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -67,6 +68,7 @@ import com.metrolist.music.constants.EnablePaxsenixKey
 import com.metrolist.music.constants.EnableLyricsPlus
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
+import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.constants.HideYoutubeShortsKey
 import com.metrolist.music.constants.BlockAiArtistsKey
 import com.metrolist.music.constants.HidePodcastsKey
@@ -114,6 +116,8 @@ fun ContentSettings(
     val (contentCountry, onContentCountryChange) = rememberPreference(key = ContentCountryKey, defaultValue = "system")
     val (hideExplicit, onHideExplicitChange) = rememberPreference(key = HideExplicitKey, defaultValue = false)
     val (hideVideoSongs, onHideVideoSongsChange) = rememberPreference(key = HideVideoSongsKey, defaultValue = false)
+    val (videoSongsOnly, onVideoSongsOnlyChange) = rememberPreference(key = VideoSongsOnlyKey, defaultValue = false)
+    val isChinese = LocalConfiguration.current.locales[0].language == "zh"
     val (hideYoutubeShorts, onHideYoutubeShortsChange) = rememberPreference(key = HideYoutubeShortsKey, defaultValue = false)
     val (blockAiArtists, onBlockAiArtistsChange) = rememberPreference(key = BlockAiArtistsKey, defaultValue = false)
     val (hidePodcasts, onHidePodcastsChange) = rememberPreference(key = HidePodcastsKey, defaultValue = false)
@@ -805,7 +809,10 @@ fun ContentSettings(
                     trailingContent = {
                         Switch(
                             checked = hideVideoSongs,
-                            onCheckedChange = onHideVideoSongsChange,
+                            onCheckedChange = { enabled ->
+                                onHideVideoSongsChange(enabled)
+                                if (enabled && videoSongsOnly) onVideoSongsOnlyChange(false)
+                            },
                             thumbContent = {
                                 Icon(
                                     painter = painterResource(
@@ -817,7 +824,51 @@ fun ContentSettings(
                             }
                         )
                     },
-                    onClick = { onHideVideoSongsChange(!hideVideoSongs) }
+                    onClick = {
+                        val next = !hideVideoSongs
+                        onHideVideoSongsChange(next)
+                        if (next && videoSongsOnly) onVideoSongsOnlyChange(false)
+                    }
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.music_video),
+                    title = {
+                        Text(
+                            stringResource(
+                                if (isChinese) R.string.tv_video_songs_only_zh_tw else R.string.tv_video_songs_only,
+                            ),
+                        )
+                    },
+                    description = {
+                        Text(
+                            stringResource(
+                                if (isChinese) R.string.tv_video_songs_only_desc_zh_tw else R.string.tv_video_songs_only_desc,
+                            ),
+                        )
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = videoSongsOnly,
+                            onCheckedChange = { enabled ->
+                                onVideoSongsOnlyChange(enabled)
+                                if (enabled && hideVideoSongs) onHideVideoSongsChange(false)
+                            },
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (videoSongsOnly) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = {
+                        val next = !videoSongsOnly
+                        onVideoSongsOnlyChange(next)
+                        if (next && hideVideoSongs) onHideVideoSongsChange(false)
+                    }
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.hide_image),

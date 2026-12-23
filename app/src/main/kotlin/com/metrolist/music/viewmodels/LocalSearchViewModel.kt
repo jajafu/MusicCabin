@@ -8,7 +8,7 @@ package com.metrolist.music.viewmodels
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.metrolist.music.constants.HideVideoSongsKey
+import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.Album
 import com.metrolist.music.db.entities.Artist
@@ -16,6 +16,7 @@ import com.metrolist.music.db.entities.LocalItem
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.utils.dataStore
+import com.metrolist.music.utils.shouldHideVideoSongsInApp
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -44,10 +45,13 @@ constructor(
         combine(
             query,
             filter,
-            context.dataStore.data.map { it[HideVideoSongsKey] ?: false }.distinctUntilChanged()
-        ) { query, filter, hideVideoSongs ->
-            Triple(query, filter, hideVideoSongs)
-        }.flatMapLatest { (query, filter, hideVideoSongs) ->
+            context.dataStore.data
+                .map { prefs -> prefs.shouldHideVideoSongsInApp() to (prefs[VideoSongsOnlyKey] ?: false) }
+                .distinctUntilChanged(),
+        ) { query, filter, (hideVideoSongs, videoSongsOnly) ->
+            Triple(query, filter, hideVideoSongs to videoSongsOnly)
+        }.flatMapLatest { (query, filter, videoFilters) ->
+            val (hideVideoSongs, videoSongsOnly) = videoFilters
             if (query.isEmpty()) {
                 flowOf(LocalSearchResult("", filter, emptyMap()))
             } else {
@@ -59,16 +63,24 @@ constructor(
                             database.searchArtists(query, PREVIEW_SIZE),
                             database.searchPlaylists(query, PREVIEW_SIZE),
                         ) { songs, albums, artists, playlists ->
-                            val filteredSongs = if (hideVideoSongs) songs.filter { !it.song.isVideo } else songs
-                            val localSongs = filteredSongs.map { it }
-                            val localAlbums = albums.map { it }
-                            val localArtists = artists.map { it }
-                            val localPlaylists = playlists.map { it }
-                            localSongs + localAlbums + localArtists + localPlaylists
+                            val filteredSongs = when {
+                                videoSongsOnly -> songs.filter { it.song.isVideo }
+                                hideVideoSongs -> songs.filter { !it.song.isVideo }
+                                else -> songs
+                            }
+                            if (videoSongsOnly) {
+                                filteredSongs
+                            } else {
+                                filteredSongs + albums + artists + playlists
+                            }
                         }
 
                     LocalFilter.SONG -> database.searchSongs(query).map { songs ->
-                        if (hideVideoSongs) songs.filter { !it.song.isVideo } else songs
+                        when {
+                            videoSongsOnly -> songs.filter { it.song.isVideo }
+                            hideVideoSongs -> songs.filter { !it.song.isVideo }
+                            else -> songs
+                        }
                     }
                     LocalFilter.ALBUM -> database.searchAlbums(query)
                     LocalFilter.ARTIST -> database.searchArtists(query)

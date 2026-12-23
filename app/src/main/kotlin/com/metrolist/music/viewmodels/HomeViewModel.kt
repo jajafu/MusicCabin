@@ -20,6 +20,7 @@ import com.metrolist.innertube.models.BrowseEndpoint
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.innertube.models.filterExplicit
 import com.metrolist.innertube.models.filterVideoSongs
+import com.metrolist.innertube.models.filterVideoSongsOnly
 import com.metrolist.innertube.models.filterYoutubeShorts
 import com.metrolist.innertube.models.filterAiArtists
 import com.metrolist.innertube.models.filterHiddenArtists
@@ -35,6 +36,7 @@ import com.metrolist.music.constants.HidePodcastsKey
 import com.metrolist.music.constants.HiddenArtistIdsKey
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.ShowWrappedCardKey
+import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.constants.WrappedSeenKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.Album
@@ -42,6 +44,7 @@ import com.metrolist.music.db.entities.LocalItem
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SpeedDialItem
 import com.metrolist.music.extensions.filterVideoSongs
+import com.metrolist.music.extensions.filterVideoSongsOnly
 import com.metrolist.music.models.SimilarRecommendation
 import com.metrolist.music.ui.screens.wrapped.WrappedAudioService
 import com.metrolist.music.ui.screens.wrapped.WrappedManager
@@ -289,6 +292,7 @@ class HomeViewModel @Inject constructor(
     }
     private suspend fun getDailyDiscover() {
         val hideVideoSongs = context.dataStore.shouldHideVideoSongsInApp()
+        val videoSongsOnly = context.dataStore.get(VideoSongsOnlyKey, false)
         val likedSongs = database.likedSongsByCreateDateAsc().first()
         if (likedSongs.isEmpty()) return
 
@@ -305,6 +309,7 @@ class HomeViewModel @Inject constructor(
                         YouTube.related(endpoint).onSuccess { page ->
                             val recommendations = page.songs
                                 .filter { item ->
+                                    if (videoSongsOnly && !item.isOfficialMusicVideo) return@filter false
                                     if (hideVideoSongs && item.isVideoSong) return@filter false
                                     if (item.explicit) return@filter false
                                     true
@@ -337,8 +342,14 @@ class HomeViewModel @Inject constructor(
 
     private suspend fun getQuickPicks() {
         val hideVideoSongs = context.dataStore.shouldHideVideoSongsInApp()
-        val relatedSongs = database.quickPicks().first().filterVideoSongs(hideVideoSongs)
-        val forgotten = database.forgottenFavorites().first().filterVideoSongs(hideVideoSongs).take(8)
+        val videoSongsOnly = context.dataStore.get(VideoSongsOnlyKey, false)
+        val relatedSongs = database.quickPicks().first()
+            .filterVideoSongs(hideVideoSongs)
+            .filterVideoSongsOnly(videoSongsOnly)
+        val forgotten = database.forgottenFavorites().first()
+            .filterVideoSongs(hideVideoSongs)
+            .filterVideoSongsOnly(videoSongsOnly)
+            .take(8)
 
         // Keep quick access fully local. YouTube already supplies the
         // official recommendation rows shown lower on the home screen.
@@ -430,6 +441,7 @@ class HomeViewModel @Inject constructor(
         try {
             val hideExplicit = context.dataStore.get(HideExplicitKey, false)
             val hideVideoSongs = context.dataStore.shouldHideVideoSongsInApp()
+            val videoSongsOnly = context.dataStore.get(VideoSongsOnlyKey, false)
             val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
             val blockAiArtists = context.dataStore.get(BlockAiArtistsKey, false)
             val hidePodcasts = context.dataStore.get(HidePodcastsKey, false)
@@ -443,38 +455,107 @@ class HomeViewModel @Inject constructor(
 
                 launch(Dispatchers.IO) {
                     val songs = database.mostPlayedSongs(fromTimeStamp = fromTimeStamp, limit = 15, offset = 5, toTimeStamp = LocalDateTime.now()).first()
-                        .filterVideoSongs(hideVideoSongs).shuffled().take(10)
-                    val albums = database.mostPlayedAlbums(fromTimeStamp, limit = 8, offset = 2).first()
-                        .filter { it.album.thumbnailUrl != null }.shuffled().take(5)
-                    val artists = database.mostPlayedArtists(fromTimeStamp).first()
-                        .filter { it.artist.isYouTubeArtist && it.artist.thumbnailUrl != null }.shuffled().take(5)
-                    keepListening.value = (songs + albums + artists).shuffled()
+                        .filterVideoSongs(hideVideoSongs)
+                        .filterVideoSongsOnly(videoSongsOnly)
+                        .shuffled().take(10)
+                    if (videoSongsOnly) {
+                        keepListening.value = songs
+                    } else {
+                        val albums = database.mostPlayedAlbums(fromTimeStamp, limit = 8, offset = 2).first()
+                            .filter { it.album.thumbnailUrl != null }.shuffled().take(5)
+                        val artists = database.mostPlayedArtists(fromTimeStamp).first()
+                            .filter { it.artist.isYouTubeArtist && it.artist.thumbnailUrl != null }.shuffled().take(5)
+                        keepListening.value = (songs + albums + artists).shuffled()
+                    }
                 }
 
                 launch(Dispatchers.IO) {
-                    YouTube.home().onSuccess { page ->
-                        homePage.value = page.copy(
-                            continuation = null,
-                            sections =
-                                page.sections
-                                    .filterNot { section ->
-                                        shouldHideHomeSection(
-                                            title = section.title,
-                                            browseId = section.endpoint?.browseId,
-                                        )
-                                    }.mapNotNull { section ->
+                    YouTube.home().onSuccess { firstPage ->
+                        if (videoSongsOnly) {
+                            val collectedSections = mutableListOf<HomePage.Section>()
+                            val seenIds = hashSetOf<String>()
+                            var currentPage = firstPage
+                            var pagesFetched = 1
+                            while (collectedSections.size < HOME_SECTION_LIMIT) {
+                                for (section in currentPage.sections) {
+                                    if (collectedSections.size >= HOME_SECTION_LIMIT) break
+                                    if (shouldHideHomeSection(section.title, section.endpoint?.browseId)) continue
+                                    val filtered =
+                                        section.items
+                                            .filterOutNulls()
+                                            .filterExplicit(hideExplicit)
+                                            .filterVideoSongsOnly(true)
+                                            .filterYoutubeShorts(hideYoutubeShorts)
+                                            .filterPodcasts(hidePodcasts)
+                                            .filterHiddenArtists(hiddenArtistIds)
+                                            .filterAiArtists(blockAiArtists)
+                                            .filter { it.id !in seenIds }
+                                    if (filtered.isEmpty()) continue
+                                    seenIds.addAll(filtered.map { it.id })
+                                    collectedSections.add(section.copy(items = filtered))
+                                }
+                                val nextContinuation = currentPage.continuation
+                                if (collectedSections.size >= HOME_SECTION_LIMIT || nextContinuation == null || pagesFetched >= 4) break
+                                currentPage = YouTube.home(continuation = nextContinuation).getOrNull() ?: break
+                                pagesFetched++
+                            }
+                            if (collectedSections.size < 2) {
+                                val charts = YouTube.getChartsPage().getOrNull()
+                                if (charts != null) {
+                                    for (section in charts.sections) {
+                                        if (collectedSections.size >= HOME_SECTION_LIMIT) break
                                         val filtered =
                                             section.items
                                                 .filterOutNulls()
                                                 .filterExplicit(hideExplicit)
-                                                .filterVideoSongs(hideVideoSongs)
+                                                .filterVideoSongsOnly(true)
                                                 .filterYoutubeShorts(hideYoutubeShorts)
                                                 .filterPodcasts(hidePodcasts)
                                                 .filterHiddenArtists(hiddenArtistIds)
                                                 .filterAiArtists(blockAiArtists)
-                                        if (filtered.isEmpty()) null else section.copy(items = filtered)
-                                    }.take(HOME_SECTION_LIMIT),
-                        )
+                                                .filter { it.id !in seenIds }
+                                        if (filtered.isEmpty()) continue
+                                        seenIds.addAll(filtered.map { it.id })
+                                        collectedSections.add(
+                                            HomePage.Section(
+                                                title = section.title,
+                                                label = null,
+                                                thumbnail = null,
+                                                endpoint = null,
+                                                items = filtered,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            homePage.value = firstPage.copy(
+                                continuation = null,
+                                sections = collectedSections,
+                            )
+                        } else {
+                            homePage.value = firstPage.copy(
+                                continuation = null,
+                                sections =
+                                    firstPage.sections
+                                        .filterNot { section ->
+                                            shouldHideHomeSection(
+                                                title = section.title,
+                                                browseId = section.endpoint?.browseId,
+                                            )
+                                        }.mapNotNull { section ->
+                                            val filtered =
+                                                section.items
+                                                    .filterOutNulls()
+                                                    .filterExplicit(hideExplicit)
+                                                    .filterVideoSongs(hideVideoSongs)
+                                                    .filterYoutubeShorts(hideYoutubeShorts)
+                                                    .filterPodcasts(hidePodcasts)
+                                                    .filterHiddenArtists(hiddenArtistIds)
+                                                    .filterAiArtists(blockAiArtists)
+                                            if (filtered.isEmpty()) null else section.copy(items = filtered)
+                                        }.take(HOME_SECTION_LIMIT),
+                            )
+                        }
                     }.onFailure { reportException(it) }
                 }
 
@@ -507,6 +588,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val hideExplicit = context.dataStore.get(HideExplicitKey, false)
             val hideVideoSongs = context.dataStore.shouldHideVideoSongsInApp()
+            val videoSongsOnly = context.dataStore.get(VideoSongsOnlyKey, false)
             val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
             val blockAiArtists = context.dataStore.get(BlockAiArtistsKey, false)
             val hidePodcasts = context.dataStore.get(HidePodcastsKey, false)
@@ -516,7 +598,7 @@ class HomeViewModel @Inject constructor(
             homePage.value = nextSections.copy(
                 chips = homePage.value?.chips,
                 sections = nextSections.sections.mapNotNull { section ->
-                    val filtered = section.items.filterOutNulls().filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs).filterYoutubeShorts(hideYoutubeShorts).filterPodcasts(hidePodcasts).filterHiddenArtists(hiddenArtistIds).filterAiArtists(blockAiArtists)
+                    val filtered = section.items.filterOutNulls().filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs).filterVideoSongsOnly(videoSongsOnly).filterYoutubeShorts(hideYoutubeShorts).filterPodcasts(hidePodcasts).filterHiddenArtists(hiddenArtistIds).filterAiArtists(blockAiArtists)
                     filtered.takeIf { it.isNotEmpty() }?.let { section.copy(items = it) }
                 }
             )
@@ -592,6 +674,7 @@ class HomeViewModel @Inject constructor(
                 if (currentChip != null) {
                     val hideExplicit = context.dataStore.get(HideExplicitKey, false)
                     val hideVideoSongs = context.dataStore.shouldHideVideoSongsInApp()
+                    val videoSongsOnly = context.dataStore.get(VideoSongsOnlyKey, false)
                     val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
                     val blockAiArtists = context.dataStore.get(BlockAiArtistsKey, false)
                     val hidePodcasts = context.dataStore.get(HidePodcastsKey, false)
@@ -601,7 +684,7 @@ class HomeViewModel @Inject constructor(
                         homePage.value = nextSections.copy(
                             chips = homePage.value?.chips,
                             sections = nextSections.sections.mapNotNull { section ->
-                                val filtered = section.items.filterOutNulls().filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs).filterYoutubeShorts(hideYoutubeShorts).filterPodcasts(hidePodcasts).filterHiddenArtists(hiddenArtistIds).filterAiArtists(blockAiArtists)
+                                val filtered = section.items.filterOutNulls().filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs).filterVideoSongsOnly(videoSongsOnly).filterYoutubeShorts(hideYoutubeShorts).filterPodcasts(hidePodcasts).filterHiddenArtists(hiddenArtistIds).filterAiArtists(blockAiArtists)
                                 filtered.takeIf { it.isNotEmpty() }?.let { section.copy(items = it) }
                             }
                         )
@@ -690,6 +773,23 @@ class HomeViewModel @Inject constructor(
                 .collect {
                     if (YouTube.cookie != null && accountPlaylists.value != null) {
                         loadAccountPlaylists()
+                    }
+                }
+        }
+
+        // Listen for VideoSongsOnly preference changes and reload Home immediately
+        viewModelScope.launch(Dispatchers.IO) {
+            var initialized = false
+            context.dataStore.data
+                .map { it[VideoSongsOnlyKey] ?: false }
+                .distinctUntilChanged()
+                .collect {
+                    if (!initialized) {
+                        initialized = true
+                    } else if (isHomeDataLoaded) {
+                        selectedChip.value = null
+                        previousHomePage.value = null
+                        refresh()
                     }
                 }
         }

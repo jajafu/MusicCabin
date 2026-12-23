@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.FlowRowScope
@@ -40,7 +41,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import com.metrolist.music.tv.tvLocalizedString
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -48,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
+import com.metrolist.music.constants.MusicVideoQuality
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.playback.audio.VocalReductionController
 import com.metrolist.music.ui.component.AutoResizeText
@@ -76,8 +80,15 @@ internal fun FrameOverlayContent(
     onPreviousPhoto: () -> Unit = {},
     onNextPhoto: () -> Unit = {},
     onSwitchLyrics: () -> Unit,
+    onShowLyrics: () -> Unit = {},
     showPhotoNavigation: Boolean = true,
     showSettingsButton: Boolean = true,
+    showMvModeToggle: Boolean = false,
+    mvMode: Boolean = false,
+    musicVideoQuality: MusicVideoQuality = MusicVideoQuality.P480,
+    activeQualityLabel: String? = null,
+    onToggleMvMode: () -> Unit = {},
+    onOpenQualityPicker: () -> Unit = {},
     onUserInteraction: () -> Unit = {},
     extraControls: @Composable FlowRowScope.() -> Unit = {},
 ) {
@@ -105,12 +116,16 @@ internal fun FrameOverlayContent(
     var vocalFeedbackTick by remember { mutableIntStateOf(0) }
     var vocalFeedbackText by remember { mutableStateOf<String?>(null) }
     var showVocalFeedback by remember { mutableStateOf(false) }
+    var modeFeedbackTick by remember { mutableIntStateOf(0) }
+    var modeFeedbackText by remember { mutableStateOf<String?>(null) }
+    var showModeFeedback by remember { mutableStateOf(false) }
     LaunchedEffect(currentSong?.song?.lyricsOffset) {
         currentSong?.song?.lyricsOffset?.let { offsetPreviewMs = it }
     }
     LaunchedEffect(offsetFeedbackTick) {
         if (offsetFeedbackTick > 0) {
             showVocalFeedback = false
+            showModeFeedback = false
             showOffsetFeedback = true
             delay(2_000L)
             showOffsetFeedback = false
@@ -119,9 +134,19 @@ internal fun FrameOverlayContent(
     LaunchedEffect(vocalFeedbackTick) {
         if (vocalFeedbackTick > 0) {
             showOffsetFeedback = false
+            showModeFeedback = false
             showVocalFeedback = true
             delay(2_000L)
             showVocalFeedback = false
+        }
+    }
+    LaunchedEffect(modeFeedbackTick) {
+        if (modeFeedbackTick > 0) {
+            showOffsetFeedback = false
+            showVocalFeedback = false
+            showModeFeedback = true
+            delay(2_000L)
+            showModeFeedback = false
         }
     }
     fun adjustLyricsOffset(deltaMs: Int) {
@@ -239,11 +264,26 @@ internal fun FrameOverlayContent(
                         onNextPhoto()
                     }
                 }
-                if (showLyrics) {
-                    FrameIcon(R.drawable.lyrics, stringResource(R.string.switch_lyrics_source), uiScale, enabled = canControl, textColor = textColor) {
+                FrameIcon(
+                    icon = R.drawable.lyrics,
+                    label = if (showLyrics) {
+                        stringResource(R.string.switch_lyrics_source)
+                    } else {
+                        tvLocalizedString(
+                            R.string.photo_frame_show_lyrics_action,
+                            R.string.photo_frame_show_lyrics_action_zh_tw,
+                        )
+                    },
+                    uiScale = uiScale,
+                    enabled = if (showLyrics) canControl else true,
+                    active = showLyrics,
+                    textColor = if (showLyrics) textColor else textColor.copy(alpha = 0.45f),
+                    onClick = {
                         onUserInteraction()
-                        onSwitchLyrics()
-                    }
+                        if (showLyrics) onSwitchLyrics() else onShowLyrics()
+                    },
+                )
+                if (showLyrics) {
                     FrameIcon(R.drawable.remove, stringResource(R.string.lyrics_offset_decrease), uiScale, enabled = canAdjustOffset, textColor = textColor) {
                         onUserInteraction()
                         adjustLyricsOffset(-50)
@@ -271,6 +311,55 @@ internal fun FrameOverlayContent(
                         vocalFeedbackTick++
                     },
                 )
+                if (showMvModeToggle) {
+                    val modeSlideshowLabel = stringResource(
+                        if (isChinese) R.string.tv_frame_mode_slideshow_zh_tw else R.string.tv_frame_mode_slideshow,
+                    )
+                    val modeMvLabel = stringResource(
+                        if (isChinese) R.string.tv_frame_mode_mv_zh_tw else R.string.tv_frame_mode_mv,
+                    )
+                    val modeMvNoVideoHint = stringResource(
+                        if (isChinese) R.string.tv_frame_mv_no_video_hint_zh_tw else R.string.tv_frame_mv_no_video_hint,
+                    )
+                    val modeToggleLabel = stringResource(
+                        if (mvMode) {
+                            if (isChinese) R.string.tv_frame_switch_to_slideshow_zh_tw else R.string.tv_frame_switch_to_slideshow
+                        } else {
+                            if (isChinese) R.string.tv_frame_switch_to_mv_zh_tw else R.string.tv_frame_switch_to_mv
+                        },
+                    )
+                    FrameIcon(
+                        icon = if (mvMode) R.drawable.music_video else R.drawable.insert_photo,
+                        label = modeToggleLabel,
+                        uiScale = uiScale,
+                        active = mvMode,
+                        textColor = textColor,
+                        onClick = {
+                            onUserInteraction()
+                            val nextMvMode = !mvMode
+                            onToggleMvMode()
+                            modeFeedbackText = when {
+                                nextMvMode && metadata?.isVideoSong != true -> modeMvNoVideoHint
+                                nextMvMode -> modeMvLabel
+                                else -> modeSlideshowLabel
+                            }
+                            modeFeedbackTick++
+                        },
+                    )
+                    if (mvMode && metadata?.isVideoSong == true) {
+                        val qualityChipText = activeQualityLabel ?: musicVideoQuality.label
+                        FrameQualityPill(
+                            text = qualityChipText,
+                            uiScale = uiScale,
+                            textColor = textColor,
+                            shadow = textShadow,
+                            onClick = {
+                                onUserInteraction()
+                                onOpenQualityPicker()
+                            },
+                        )
+                    }
+                }
                 extraControls()
                 if (showSettingsButton) {
                     // Photo selection already lives in the in-frame settings sheet; no shortcut here.
@@ -287,6 +376,7 @@ internal fun FrameOverlayContent(
             signed,
         )
         val statusText = when {
+            showModeFeedback -> modeFeedbackText
             showVocalFeedback -> vocalFeedbackText
             showOffsetFeedback -> offsetStatus
             else -> null
@@ -356,9 +446,9 @@ internal fun FrameIcon(
         enabled = enabled,
         modifier = Modifier.size(FRAME_ICON_BUTTON_BASELINE_DP.dp * uiScale),
         colors = IconButtonDefaults.iconButtonColors(
-            containerColor = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+            containerColor = Color.Transparent,
             contentColor = if (active) {
-                MaterialTheme.colorScheme.onPrimary
+                Color.White
             } else {
                 textColor.copy(alpha = (textColor.alpha * 0.92f).coerceIn(0f, 1f))
             },
@@ -371,5 +461,42 @@ internal fun FrameIcon(
             Modifier.size(FRAME_ICON_BASELINE_DP.dp * uiScale)
                 .offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp),
         )
+    }
+}
+
+@Composable
+private fun FrameQualityPill(
+    text: String,
+    uiScale: Float,
+    textColor: Color,
+    shadow: Shadow,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = Color.Transparent,
+        contentColor = textColor,
+        modifier = Modifier.offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(
+                horizontal = 6.dp * uiScale,
+                vertical = 2.dp * uiScale,
+            ),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = MaterialTheme.typography.labelLarge.fontSize * 2f * uiScale.coerceAtMost(1.5f),
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeight = TextUnit.Unspecified,
+                    shadow = shadow,
+                ),
+                maxLines = 1,
+            )
+        }
     }
 }
