@@ -4,6 +4,20 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.23
+
+### 中文
+
+- 調整相框 KTV「更換歌詞來源」視窗內的歌詞切換按鈕（含 Android TV 版、手機／車機版相框 KTV、相框 KTV 2 與全螢幕 MV KTV）：
+  - 改為單向「關閉歌詞」按鈕，按下後立即關閉相框 KTV 設定中的「顯示歌詞」開關（全螢幕 MV KTV 則關閉該頁歌詞）並直接關閉選擇視窗，不再於視窗內切換為「顯示歌詞」按鈕。
+  - 按鈕位置與 TV 預設焦點維持不變；歌詞關閉後工具列歌詞圖示仍常駐顯示，點擊即可重新開啟歌詞；版本 code 349，無資料庫 schema 變更。
+
+### English
+
+- Refined the lyrics action inside the Photo Frame KTV "Switch lyrics source" picker dialog (covering Android TV Photo Frame KTV, mobile/head-unit Photo Frame KTV, Photo Frame KTV 2, and Fullscreen MV KTV):
+  - Replaced the two-way Show/Hide lyrics toggle with a one-way "Hide lyrics" button that immediately turns off the persisted Photo Frame "Show lyrics" setting (or the local lyrics state on Fullscreen MV KTV) and closes the picker dialog directly, instead of switching into a "Show lyrics" button inside the picker.
+  - Kept the button placement and default TV D-pad focus unchanged; after lyrics are hidden, the toolbar lyrics icon remains visible and tapping it turns lyrics back on; version code 349, no database schema change.
+
 ## 13.8.22
 
 ### 中文
@@ -17,9 +31,9 @@ This file records project-specific features, fixes, and build changes in `MusicC
 - 調整相框 KTV 工具列圖示與畫質顯示樣式（含 TV 版與手機／車機版）：
   - 移除 MV 模式與人聲減弱按鈕在開啟時的圓形背景底色，啟用時統一以純白色圖示呈現（TV 版保留遙控器焦點白框）。
   - 移除 MV 解析度按鈕的半透明外框與底色（TV 版保留焦點白框），並將手機／車機版解析度文字放大一倍以與工具列圖示比例協調。
-- 新增 **相框 KTV「更換歌詞來源」視窗內的「關閉歌詞」按鈕**（含 Android TV 版、手機／車機版相框 KTV、相框 KTV 2 與全螢幕 MV KTV）：
+- 新增 **相框 KTV「更換歌詞來源」視窗內的「關閉歌詞／顯示歌詞」切換按鈕**（含 Android TV 版、手機／車機版相框 KTV、相框 KTV 2 與全螢幕 MV KTV）：
   - 置於「調整搜尋關鍵字」按鈕右側（預設 TV 焦點仍維持在「調整搜尋關鍵字」按鈕），窄螢幕下自動換行排列維持版面整齊。
-  - 點擊「關閉歌詞」後立即連動關閉相框 KTV 設定中的「顯示歌詞」開關（全螢幕 MV KTV 則關閉該頁歌詞）並直接關閉選擇視窗（不再於視窗內切換為「顯示歌詞」按鈕）。
+  - 切換時即時連動並寫入相框 KTV 設定中的「顯示歌詞」開關（全螢幕 MV KTV 則連動該頁歌詞開關）。
   - 工具列上的歌詞圖示按鈕改為常駐顯示（不因關閉歌詞而隱藏）；歌詞關閉時按下會立即重新開啟歌詞並連動寫入設定，開啟狀態下按下則維持開啟「更換歌詞來源」視窗（歌詞偏移 ±50ms 按鈕仍僅於顯示歌詞時出現）。
 
 ### English
@@ -33,9 +47,9 @@ This file records project-specific features, fixes, and build changes in `MusicC
 - Refined Photo Frame KTV toolbar button and resolution indicator styling (both TV and mobile/head unit):
   - Removed the circular active background fill from the MV mode and vocal reduction buttons, rendering active icons in solid white (keeping the white focus ring on TV for D-pad navigation).
   - Removed the translucent background and border from the MV resolution control (keeping the white focus ring on TV) and doubled the mobile/head-unit resolution font size to match toolbar icon scale.
-- Added a **Hide lyrics button** inside the Photo Frame KTV "Switch lyrics source" picker dialog (covering Android TV Photo Frame KTV, mobile/head-unit Photo Frame KTV, Photo Frame KTV 2, and Fullscreen MV KTV):
+- Added a **Show lyrics / Hide lyrics toggle button** inside the Photo Frame KTV "Switch lyrics source" picker dialog (covering Android TV Photo Frame KTV, mobile/head-unit Photo Frame KTV, Photo Frame KTV 2, and Fullscreen MV KTV):
   - Placed to the right of the "Adjust search keywords" button while keeping default TV D-pad focus on "Adjust search keywords", with a responsive wrap layout on narrow portrait screens.
-  - Pressing "Hide lyrics" immediately turns off the persisted Photo Frame "Show lyrics" setting (or local lyrics state on Fullscreen MV KTV) and closes the dialog directly without toggling into a "Show lyrics" button inside the picker.
+  - Toggling immediately updates the persisted Photo Frame "Show lyrics" setting (and the local lyrics state on Fullscreen MV KTV).
   - Kept the toolbar lyrics icon button permanently visible even when lyrics are turned off; tapping it while lyrics are off immediately turns lyrics back on (updating the persisted setting), while tapping it when lyrics are on continues to open the lyrics source picker (`±50ms` offset buttons remain visible only while lyrics are shown).
 
 ## 13.8.21
