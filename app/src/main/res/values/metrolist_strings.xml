@@ -497,6 +497,10 @@
     <string name="auto_play_on_launch_zh_tw" translatable="false">開啟 App 時自動播放</string>
     <string name="auto_play_on_launch_desc" translatable="false">Automatically resume the restored queue when the app starts (requires Persistent queue)</string>
     <string name="auto_play_on_launch_desc_zh_tw" translatable="false">開啟 App 時自動繼續播放還原的佇列（需開啟保留播放佇列）</string>
+    <string name="auto_play_on_boot" translatable="false">Auto-play on boot</string>
+    <string name="auto_play_on_boot_zh_tw" translatable="false">開機時自動播放</string>
+    <string name="auto_play_on_boot_desc" translatable="false">Automatically resume the restored queue after the device boots, in the background (requires Persistent queue; on vehicle systems such as BYD DiLink, also allow this app in system autostart/background whitelist settings)</string>
+    <string name="auto_play_on_boot_desc_zh_tw" translatable="false">裝置開機後在背景自動繼續播放還原的佇列（需開啟保留播放佇列；車機系統如 BYD DiLink 另需在系統設定允許本 App 自啟動／背景白名單）</string>
     <string name="keep_screen_on_when_player_is_expanded">Keep screen on when player is expanded</string>
     <string name="auto_open_photo_frame_on_launch">Open the photo frame when the app starts</string>
 

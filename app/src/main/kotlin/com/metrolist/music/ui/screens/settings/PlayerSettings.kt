@@ -43,6 +43,7 @@ import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.constants.AudioQualityKey
 import com.metrolist.music.constants.AutoDownloadOnLikeKey
 import com.metrolist.music.constants.AutoOpenPhotoFrameKey
+import com.metrolist.music.constants.AutoPlayOnBootKey
 import com.metrolist.music.constants.AutoPlayOnLaunchKey
 import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
@@ -222,6 +223,10 @@ fun PlayerSettings(
     )
     val (autoPlayOnLaunch, onAutoPlayOnLaunchChange) = rememberPreference(
         AutoPlayOnLaunchKey,
+        defaultValue = false
+    )
+    val (autoPlayOnBoot, onAutoPlayOnBootChange) = rememberPreference(
+        AutoPlayOnBootKey,
         defaultValue = false
     )
     val (keepScreenOn, onKeepScreenOnChange) = rememberPreference(
@@ -1159,6 +1164,27 @@ fun PlayerSettings(
                         )
                     },
                     onClick = { onAutoPlayOnLaunchChange(!autoPlayOnLaunch) }
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.play),
+                    title = { Text(tvLocalizedString(R.string.auto_play_on_boot, R.string.auto_play_on_boot_zh_tw)) },
+                    description = { Text(tvLocalizedString(R.string.auto_play_on_boot_desc, R.string.auto_play_on_boot_desc_zh_tw)) },
+                    trailingContent = {
+                        Switch(
+                            checked = autoPlayOnBoot,
+                            onCheckedChange = onAutoPlayOnBootChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (autoPlayOnBoot) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { onAutoPlayOnBootChange(!autoPlayOnBoot) }
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.screenshot),

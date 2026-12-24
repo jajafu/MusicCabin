@@ -42,6 +42,7 @@ import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -50,6 +51,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Credentials
 import timber.log.Timber
 import java.io.File
@@ -106,12 +108,19 @@ class App :
         // Initialize cipher deobfuscator for WEB_REMIX streaming
         CipherDeobfuscator.initialize(this)
 
+        val settingsReady = CompletableDeferred<Unit>()
+        initialSettingsReady = settingsReady
+
         // تهيئة إعدادات التطبيق عند الإقلاع
         applicationScope.launch {
-            // Apply settings (incl. YouTube.proxy) FIRST: the cipher/PoToken OkHttpClients are built
-            // once and cached, so warming them before the proxy is set would snapshot a null proxy and
-            // bypass a configured proxy for the whole session. Warm-up is launched only after this.
-            initializeSettings()
+            // Apply settings (incl. YouTube.proxy and persisted auth) FIRST: the cipher/PoToken
+            // OkHttpClients are built once and cached, and cold-boot playback may resolve streams
+            // immediately before any UI opens. Warm-up and observers start only after this.
+            try {
+                initializeSettings()
+            } finally {
+                settingsReady.complete(Unit)
+            }
 
             // Warm the cipher WebView off the first-play critical path. It needs no session, so kick it
             // as soon as settings settle (don't gate it behind visitorData — that's the bigger cold
@@ -205,6 +214,16 @@ class App :
         }
 
         YouTube.useLoginForBrowse = settings[UseLoginForBrowse] ?: true
+        // Seed persisted YouTube auth synchronously before cold-boot or launch playback resolves streams.
+        YouTube.visitorData = settings[VisitorDataKey]?.takeIf { it != "null" }
+        YouTube.dataSyncId = parseDataSyncId(settings[DataSyncIdKey])
+        YouTube.authUser = settings[InnerTubeAuthUserKey] ?: "0"
+        try {
+            YouTube.cookie = settings[InnerTubeCookieKey]
+        } catch (e: Exception) {
+            Timber.e(e, "Could not parse cookie. Clearing existing cookie.")
+            forgetAccount(this@App)
+        }
 
         val channel =
             NotificationChannel(
@@ -243,12 +262,7 @@ class App :
                 .map { it[DataSyncIdKey] }
                 .distinctUntilChanged()
                 .collect { dataSyncId ->
-                    YouTube.dataSyncId =
-                        dataSyncId?.let {
-                            it.takeIf { !it.contains("||") }
-                                ?: it.takeIf { it.endsWith("||") }?.substringBefore("||")
-                                ?: it.substringAfter("||")
-                        }
+                    YouTube.dataSyncId = parseDataSyncId(dataSyncId)
                 }
         }
 
@@ -346,6 +360,23 @@ class App :
 
     companion object {
         private const val DEFAULT_IMAGE_CACHE_SIZE_MB = 512
+
+        @Volatile
+        private var initialSettingsReady: CompletableDeferred<Unit> =
+            CompletableDeferred<Unit>().apply { complete(Unit) }
+
+        suspend fun awaitInitialSettings(timeoutMs: Long = 3_000L) {
+            withTimeoutOrNull(timeoutMs) {
+                initialSettingsReady.await()
+            }
+        }
+
+        internal fun parseDataSyncId(dataSyncId: String?): String? =
+            dataSyncId?.let {
+                it.takeIf { !it.contains("||") }
+                    ?: it.takeIf { it.endsWith("||") }?.substringBefore("||")
+                    ?: it.substringAfter("||")
+            }
 
         suspend fun forgetAccount(context: Context) {
             Timber.d("forgetAccount: Starting logout process")

@@ -4,6 +4,18 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.25
+
+### 中文
+
+- 在「設定 → 播放與音訊」其他區塊新增「**開機時自動播放**」開關（`AutoPlayOnBootKey`，預設關閉，與「開啟 App 時自動播放」分開）；啟用且同時開啟「保留播放佇列」時，裝置開機完成（支援 `BOOT_COMPLETED` 與常見車機快啟廣播 `QUICKBOOT_POWERON`）後會在背景啟動播放服務、等待登入 Cookie／代理設定就緒並還原上次的播放佇列自動續播（不開啟 App 畫面）。
+- 強化開機自動播放防護：重複開機廣播自動去重、使用者已先開啟 App 或手動暫停時不會被遲到的開機廣播覆蓋、佇列無可播內容時會自動結束空轉的前景服務與通知，且鬧鐘排程例外與開機自動播放彼此隔離；無法由開機廣播啟動前景服務的 Android 版本會自動略過，不影響其他功能；STR 休眠喚醒在 Android 上沒有適用所有車機的統一標準廣播，未必會觸發；版本 code 351，無資料庫 schema 變更。
+
+### English
+
+- Added an **"Auto-play on boot"** toggle (`AutoPlayOnBootKey`, off by default, separate from "Auto-play on app launch") under Settings → Player & Audio → Misc; when enabled alongside Persistent queue, the device finishing booting (`BOOT_COMPLETED` as well as common head-unit `QUICKBOOT_POWERON` broadcasts) starts the playback service in the background, waits for initial YouTube auth/proxy settings to load, restores the last queue, and resumes playback automatically without opening the app UI.
+- Hardened boot auto-play handling: deduplicates multiple boot broadcasts, skips delayed boot triggers if the user already opened the app or paused playback, stops the idle foreground service when no restored queue is playable, and isolates alarm rescheduling errors from boot auto-play. On Android versions that deny foreground services from boot receivers, it skips silently. STR suspend-to-RAM wake-up has no universal Android broadcast across head units, so it may not trigger on every device; version code 351, no database schema change.
+
 ## 13.8.24
 
 ### 中文

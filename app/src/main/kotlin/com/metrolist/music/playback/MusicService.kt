@@ -28,6 +28,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -100,6 +101,7 @@ import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_ATV
 import com.metrolist.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_OMV
 import com.metrolist.lastfm.LastFM
+import com.metrolist.music.App
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
 import com.metrolist.music.constants.AndroidAutoTargetPlaylistKey
@@ -116,6 +118,7 @@ import com.metrolist.music.constants.StreamSourceVisionOSKey
 import com.metrolist.music.constants.StreamSourceWebCreatorKey
 import com.metrolist.music.constants.StreamSourceWebRemixKey
 import com.metrolist.music.constants.AutoplayKey
+import com.metrolist.music.constants.AutoPlayOnBootKey
 import com.metrolist.music.constants.AutoPlayOnLaunchKey
 import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
@@ -557,6 +560,10 @@ class MusicService :
     // Cached preferences to avoid runBlocking DataStore reads in hot paths
     @Volatile
     private var cachedPersistentQueue = true
+
+    // Coordinates one-shot background auto-play triggered by boot broadcasts.
+    private val bootAutoPlayController = BootAutoPlayController()
+    private var bootAutoPlayJob: Job? = null
     @Volatile
     private var cachedAutoplay = true
     @Volatile
@@ -1498,6 +1505,7 @@ class MusicService :
 
         if (startupPrefs!![PersistentQueueKey] ?: true) {
             val autoPlayOnLaunch = startupPrefs!![AutoPlayOnLaunchKey] ?: false
+            val autoPlayOnBoot = startupPrefs!![AutoPlayOnBootKey] ?: false
             val queueFile = filesDir.resolve(PERSISTENT_QUEUE_FILE)
             if (queueFile.exists()) {
                 runCatching {
@@ -1511,21 +1519,38 @@ class MusicService :
                         val restoredQueue = queue.toQueue()
                         scope.launch {
                             playerInitialized.first { it }
+                            // Wait briefly for App.initializeSettings() so cold-boot stream
+                            // resolution has YouTube cookie, visitorData, and proxy applied.
+                            App.awaitInitialSettings()
                             if (isActive) {
+                                val autoPlayForBoot =
+                                    autoPlayOnBoot && bootAutoPlayController.consumeForQueueRestore()
                                 playQueue(
                                     queue = restoredQueue,
-                                    playWhenReady = autoPlayOnLaunch,
+                                    playWhenReady = autoPlayOnLaunch || autoPlayForBoot,
+                                    onInitialLoadFinished = {
+                                        bootAutoPlayController.onQueueRestoreCompleted()
+                                        if (autoPlayForBoot) {
+                                            stopIdleBootServiceIfNeeded()
+                                        }
+                                    },
                                 )
+                            } else {
+                                bootAutoPlayController.onQueueRestoreCompleted()
                             }
                         }
                     }.onFailure { error ->
                         Timber.tag(TAG).w(error, "Failed to restore persisted queue, clearing data")
                         clearPersistedQueueFiles()
+                        bootAutoPlayController.onQueueRestoreCompleted()
                     }
                 }.onFailure { error ->
                     Timber.tag(TAG).w(error, "Failed to read persisted queue, clearing data")
                     clearPersistedQueueFiles()
+                    bootAutoPlayController.onQueueRestoreCompleted()
                 }
+            } else {
+                bootAutoPlayController.onQueueRestoreCompleted()
             }
 
             val automixFile = filesDir.resolve(PERSISTENT_AUTOMIX_FILE)
@@ -1574,6 +1599,8 @@ class MusicService :
                     clearPersistedQueueFiles()
                 }
             }
+        } else {
+            bootAutoPlayController.onQueueRestoreCompleted()
         }
 
         // Save queue periodically to prevent queue loss from crash or force kill
@@ -2315,6 +2342,16 @@ class MusicService :
     fun playQueue(
         queue: Queue,
         playWhenReady: Boolean = true,
+    ) = playQueue(
+        queue = queue,
+        playWhenReady = playWhenReady,
+        onInitialLoadFinished = null,
+    )
+
+    private fun playQueue(
+        queue: Queue,
+        playWhenReady: Boolean,
+        onInitialLoadFinished: (() -> Unit)?,
     ) {
         val requestToken = beginPlaybackRequest()
         if (!playerInitialized.value) {
@@ -2323,21 +2360,27 @@ class MusicService :
                 scope.launch {
                     playerInitialized.first { it }
                     if (playbackRequestTracker.isActive(requestToken)) {
-                        playQueueWhenReady(queue, playWhenReady, requestToken)
+                        playQueueWhenReady(queue, playWhenReady, requestToken, onInitialLoadFinished)
+                    } else {
+                        onInitialLoadFinished?.invoke()
                     }
                 }
             return
         }
 
-        playQueueWhenReady(queue, playWhenReady, requestToken)
+        playQueueWhenReady(queue, playWhenReady, requestToken, onInitialLoadFinished)
     }
 
     private fun playQueueWhenReady(
         queue: Queue,
         playWhenReady: Boolean,
         requestToken: PlaybackRequestTracker.Token,
+        onInitialLoadFinished: (() -> Unit)? = null,
     ) {
-        if (!playbackRequestTracker.isActive(requestToken)) return
+        if (!playbackRequestTracker.isActive(requestToken)) {
+            onInitialLoadFinished?.invoke()
+            return
+        }
 
         resetPlaybackRecoveryForUserAction()
 
@@ -2361,54 +2404,58 @@ class MusicService :
         }
         playbackRequestJob =
             scope.launch(operationErrorHandler("Initial queue load")) {
-                val initialStatus =
-                    withContext(Dispatchers.IO) {
-                        queue
-                            .getInitialStatus()
-                            .filterExplicit(dataStore.get(HideExplicitKey, false))
-                            .filterVideoSongs(hideVideoSongsForQueue())
-                    }
-                if (!playbackRequestTracker.isActive(requestToken) || currentQueue !== queue) {
-                    return@launch
-                }
-                if (queue.preloadItem != null && player.playbackState == STATE_IDLE) return@launch
-                if (initialStatus.title != null) {
-                    queueTitle = initialStatus.title
-                }
-                if (initialStatus.items.isEmpty()) return@launch
-                // Track original queue size for shuffle playlist first feature
-                originalQueueSize = initialStatus.items.size
-                if (queue.preloadItem != null) {
-                    player.addMediaItems(
-                        0,
-                        initialStatus.items.subList(0, initialStatus.mediaItemIndex),
-                    )
-                    player.addMediaItems(
-                        initialStatus.items.subList(
-                            initialStatus.mediaItemIndex + 1,
-                            initialStatus.items.size,
-                        ),
-                    )
-                } else {
-                    val startIndex =
-                        if (initialStatus.mediaItemIndex > 0) {
-                            initialStatus.mediaItemIndex
-                        } else {
-                            0
+                try {
+                    val initialStatus =
+                        withContext(Dispatchers.IO) {
+                            queue
+                                .getInitialStatus()
+                                .filterExplicit(dataStore.get(HideExplicitKey, false))
+                                .filterVideoSongs(hideVideoSongsForQueue())
                         }
-                    activeVideoTargetMediaId = initialStatus.items.getOrNull(startIndex)?.mediaId
-                    player.setMediaItems(
-                        initialStatus.items,
-                        startIndex,
-                        initialStatus.position,
-                    )
-                    player.prepare()
-                    player.playWhenReady = playWhenReady
-                }
+                    if (!playbackRequestTracker.isActive(requestToken) || currentQueue !== queue) {
+                        return@launch
+                    }
+                    if (queue.preloadItem != null && player.playbackState == STATE_IDLE) return@launch
+                    if (initialStatus.title != null) {
+                        queueTitle = initialStatus.title
+                    }
+                    if (initialStatus.items.isEmpty()) return@launch
+                    // Track original queue size for shuffle playlist first feature
+                    originalQueueSize = initialStatus.items.size
+                    if (queue.preloadItem != null) {
+                        player.addMediaItems(
+                            0,
+                            initialStatus.items.subList(0, initialStatus.mediaItemIndex),
+                        )
+                        player.addMediaItems(
+                            initialStatus.items.subList(
+                                initialStatus.mediaItemIndex + 1,
+                                initialStatus.items.size,
+                            ),
+                        )
+                    } else {
+                        val startIndex =
+                            if (initialStatus.mediaItemIndex > 0) {
+                                initialStatus.mediaItemIndex
+                            } else {
+                                0
+                            }
+                        activeVideoTargetMediaId = initialStatus.items.getOrNull(startIndex)?.mediaId
+                        player.setMediaItems(
+                            initialStatus.items,
+                            startIndex,
+                            initialStatus.position,
+                        )
+                        player.prepare()
+                        player.playWhenReady = playWhenReady
+                    }
 
-                if (player.shuffleModeEnabled) {
-                    val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
-                    applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
+                    if (player.shuffleModeEnabled) {
+                        val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
+                        applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
+                    }
+                } finally {
+                    onInitialLoadFinished?.invoke()
                 }
             }
     }
@@ -3584,6 +3631,10 @@ class MusicService :
         }
 
         if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+            bootAutoPlayController.onUserPlaybackInteraction(userPaused = !playWhenReady)
+            if (!playWhenReady) {
+                bootAutoPlayJob?.cancel()
+            }
             if (playWhenReady) {
                 isPausedByVolumeMute = false
             }
@@ -5894,7 +5945,12 @@ class MusicService :
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?) = super.onBind(intent) ?: binder
+    override fun onBind(intent: Intent?): IBinder? {
+        val superBinder = super.onBind(intent)
+        if (superBinder != null) return superBinder
+        bootAutoPlayController.onUiBound()
+        return binder
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Photo frame UI is gone once the task is cleared; end any active vocal
@@ -5984,6 +6040,10 @@ class MusicService :
             return START_NOT_STICKY
         }
 
+        if (intent?.action == ACTION_BOOT_AUTOPLAY) {
+            bootAutoPlayController.onBootIntentReceived()
+        }
+
         // On Android O+, every startForegroundService() call requires
         // Service.startForeground() to be called within a short timeout.
         // Some OEMs (e.g. MIUI) strictly enforce this even when the
@@ -6014,10 +6074,18 @@ class MusicService :
     private fun handleStartAction(intent: Intent) {
         when (intent.action) {
             ACTION_ALARM_TRIGGER -> {
+                bootAutoPlayController.onExternalPlaybackAction()
+                bootAutoPlayJob?.cancel()
                 handleAlarmTrigger(intent)
             }
 
+            ACTION_BOOT_AUTOPLAY -> {
+                handleBootAutoPlay()
+            }
+
             MusicWidgetReceiver.ACTION_PLAY_PAUSE -> {
+                bootAutoPlayController.onExternalPlaybackAction()
+                bootAutoPlayJob?.cancel()
                 if (player.isPlaying) player.pause() else player.play()
                 updateWidgetUI(player.isPlaying)
             }
@@ -6044,6 +6112,8 @@ class MusicService :
             }
 
             PlaylistWidgetReceiver.ACTION_PLAY_TARGET -> {
+                bootAutoPlayController.onExternalPlaybackAction()
+                bootAutoPlayJob?.cancel()
                 handlePlaylistWidgetPlay(intent)
             }
         }
@@ -6152,6 +6222,56 @@ class MusicService :
             }
 
             else -> null
+        }
+    }
+
+    private fun handleBootAutoPlay() {
+        if (!cachedPreference(AutoPlayOnBootKey, false)) {
+            stopIdleBootServiceIfNeeded()
+            return
+        }
+        if (!bootAutoPlayController.canTriggerDeferredPlay()) return
+        bootAutoPlayJob?.cancel()
+        bootAutoPlayJob =
+            scope.launch {
+                // Queue restore also runs after initialization and may win the race; only press
+                // play once the restored items exist (or playback is already starting).
+                for (attempt in 0 until BOOT_AUTOPLAY_WAIT_ATTEMPTS) {
+                    if (!bootAutoPlayController.canTriggerDeferredPlay()) {
+                        return@launch
+                    }
+                    if (player.isPlaying || player.playWhenReady) {
+                        bootAutoPlayController.markConsumed()
+                        return@launch
+                    }
+                    if (player.mediaItemCount > 0) {
+                        bootAutoPlayController.markConsumed()
+                        player.play()
+                        return@launch
+                    }
+                    if (bootAutoPlayController.isQueueRestoreFinished) {
+                        break
+                    }
+                    delay(BOOT_AUTOPLAY_WAIT_DELAY_MS)
+                }
+                Timber.tag(TAG).d("Boot auto-play skipped: no restored queue became ready")
+                stopIdleBootServiceIfNeeded()
+            }
+    }
+
+    private fun stopIdleBootServiceIfNeeded() {
+        if (!::player.isInitialized) return
+        if (bootAutoPlayController.shouldStopIdleBootService(
+                isPlaying = player.isPlaying,
+                playWhenReady = player.playWhenReady,
+                mediaItemCount = player.mediaItemCount,
+            )
+        ) {
+            Timber.tag(TAG).d("Stopping idle boot-started service with no playable queue")
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            controllerFuture?.let { MediaController.releaseFuture(it) }
+            controllerFuture = null
+            stopSelf()
         }
     }
 
@@ -6619,6 +6739,9 @@ class MusicService :
 
     companion object {
         const val ACTION_ALARM_TRIGGER = "com.metrolist.music.action.ALARM_TRIGGER"
+        const val ACTION_BOOT_AUTOPLAY = "com.metrolist.music.action.BOOT_AUTOPLAY"
+        const val BOOT_AUTOPLAY_WAIT_ATTEMPTS = 120
+        const val BOOT_AUTOPLAY_WAIT_DELAY_MS = 250L
         const val EXTRA_ALARM_ID = "extra_alarm_id"
         const val EXTRA_ALARM_PLAYLIST_ID = "extra_alarm_playlist_id"
         const val EXTRA_ALARM_RANDOM_SONG = "extra_alarm_random_song"
