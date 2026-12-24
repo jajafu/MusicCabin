@@ -490,7 +490,7 @@ private fun FrameQualityPill(
                 text = text,
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = MaterialTheme.typography.labelLarge.fontSize * 2f * uiScale.coerceAtMost(1.5f),
+                    fontSize = MaterialTheme.typography.labelLarge.fontSize * uiScale.coerceAtMost(1.5f),
                     platformStyle = PlatformTextStyle(includeFontPadding = false),
                     lineHeight = TextUnit.Unspecified,
                     shadow = shadow,

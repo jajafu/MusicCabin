@@ -4,6 +4,20 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.24
+
+### 中文
+
+- 移除「**僅顯示有影片音樂**」過濾功能（含手機「設定 → 內容」開關、TV 首頁開關，以及首頁、搜尋、TV 收藏／歌單、相框手機點歌與播放／電台佇列的過濾邏輯），避免過濾掉過多歌曲；**完整保留**相框 KTV（含手機／車機版、相框 KTV 2 與 TV 版）的 MV 影片播放與解析度切換功能。
+- 將手機／車機版相框 KTV 工具列的 MV 解析度文字大小還原為 1 倍比例（與全螢幕 MV KTV 及 TV 相框一致），避免解析度文字過大；版本 code 350，無資料庫 schema 變更。
+- 在「設定 → 播放與音訊」其他區塊新增「**開啟 App 時自動播放**」開關（`AutoPlayOnLaunchKey`，預設關閉）；啟用且同時開啟「保留播放佇列」時，App 啟動還原上次的播放佇列後會自動開始播放。
+
+### English
+
+- Removed the **"Only show music with video"** filter feature (including the Settings → Content toggle, Android TV Home toggle, and all associated filtering across Home, Search, TV Library/Playlists, Photo Frame QR song requests, and playback/radio queues) to avoid filtering out too many tracks, while keeping Photo Frame KTV MV video playback and resolution switching intact across mobile/head-unit, Photo Frame KTV 2, and Android TV.
+- Restored the mobile/head-unit Photo Frame KTV MV resolution text size from 2× back to 1× to match Fullscreen MV KTV and TV Photo Frame proportions; version code 350, no database schema change.
+- Added an **"Auto-play on app launch"** toggle (`AutoPlayOnLaunchKey`, off by default) under Settings → Player & Audio → Misc; when enabled alongside Persistent queue, the restored queue begins playing automatically on app launch.
+
 ## 13.8.23
 
 ### 中文

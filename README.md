@@ -34,7 +34,6 @@ What this fork adds on top of Metrolist. Full version history lives in [`changel
   - Playlist detail with Play all, Save, and local playlist editing.
   - Screen off keeps playing; Stop and exit ends playback and the service while Back keeps background playback.
   - The TV photo frame offers remote slideshow, settings, lyrics switching, and a toolbar toggle next to vocal reduction to switch between **Photo slideshow** (default) and **MV playback** with `480p` / `720p` / `1080p` resolution switching.
-  - TV Home (and Settings → Content on phone/head unit) includes an **Only show music with video** switch (off by default) that restricts online Home, Search, TV Library/playlists, Photo Frame QR song requests, and generated playback/radio queues to official MVs (preserving any explicitly tapped track).
   - The sidebar Account page shows a QR code, TV address, and 6-digit pairing code while logged out; authorize from the phone account menu on the same Wi-Fi to log in.
   - After login, YouTube playlists and likes sync to the TV.
 

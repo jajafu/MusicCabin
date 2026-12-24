@@ -68,7 +68,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
 import com.metrolist.music.LocalNavController
-import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.YouTube.SearchFilter.Companion.FILTER_ALBUM
 import com.metrolist.innertube.YouTube.SearchFilter.Companion.FILTER_ARTIST
 import com.metrolist.innertube.YouTube.SearchFilter.Companion.FILTER_COMMUNITY_PLAYLIST
@@ -92,7 +91,6 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.AutoRadioQueueKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.MusicVideoPlaybackKey
-import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.constants.MiniPlayerBottomSpacing
 import com.metrolist.music.constants.NavigationBarHeight
 import com.metrolist.music.constants.PauseSearchHistoryKey
@@ -167,7 +165,6 @@ fun OnlineSearchResult(
     val pauseSearchHistory by rememberPreference(PauseSearchHistoryKey, defaultValue = false)
     val hideVideoSongs by rememberPreference(HideVideoSongsKey, defaultValue = false)
     val musicVideoPlayback by rememberPreference(MusicVideoPlaybackKey, defaultValue = false)
-    val videoSongsOnly by rememberPreference(VideoSongsOnlyKey, defaultValue = false)
     val autoRadioQueue by rememberPreference(AutoRadioQueueKey, defaultValue = true)
 
     BackHandler(enabled = isSearchFocused) {
@@ -212,30 +209,10 @@ fun OnlineSearchResult(
         query = TextFieldValue(decodedQuery, TextRange(decodedQuery.length))
     }
 
-    var forcedVideoFilterByVideoOnly by rememberSaveable { mutableStateOf(false) }
-    var filterBeforeVideoOnlyValue by rememberSaveable { mutableStateOf<String?>(null) }
-
     // Clear video filter if hideVideoSongs setting is enabled and filter is set to FILTER_VIDEO.
-    // When videoSongsOnly forces FILTER_VIDEO, restore the previous filter once it is disabled.
-    LaunchedEffect(hideVideoSongs, musicVideoPlayback, videoSongsOnly) {
-        if (videoSongsOnly) {
-            if (!forcedVideoFilterByVideoOnly) {
-                filterBeforeVideoOnlyValue = viewModel.filter.value?.value
-                forcedVideoFilterByVideoOnly = true
-            }
-            if (viewModel.filter.value != FILTER_VIDEO) {
-                viewModel.filter.value = FILTER_VIDEO
-            }
-        } else if (forcedVideoFilterByVideoOnly) {
-            forcedVideoFilterByVideoOnly = false
-            val restored = filterBeforeVideoOnlyValue?.let { YouTube.SearchFilter(it) }
-            filterBeforeVideoOnlyValue = null
-            val effectiveRestored =
-                if (hideVideoSongs && !musicVideoPlayback && restored == FILTER_VIDEO) null else restored
-            if (viewModel.filter.value != effectiveRestored) {
-                viewModel.filter.value = effectiveRestored
-            }
-        } else if (hideVideoSongs && !musicVideoPlayback && viewModel.filter.value == FILTER_VIDEO) {
+    // Music video playback lifts the browse filter, so the chip stays usable in that case.
+    LaunchedEffect(hideVideoSongs, musicVideoPlayback) {
+        if (hideVideoSongs && !musicVideoPlayback && viewModel.filter.value == FILTER_VIDEO) {
             viewModel.filter.value = null
         }
     }
@@ -250,7 +227,7 @@ fun OnlineSearchResult(
         }
     }
 
-    LaunchedEffect(lazyListState, searchFilter, itemsPage?.continuation) {
+    LaunchedEffect(lazyListState) {
         snapshotFlow {
             lazyListState.layoutInfo.visibleItemsInfo.any { it.key == "loading" }
         }.collect { shouldLoadMore ->
@@ -483,29 +460,25 @@ fun OnlineSearchResult(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 val visibleChips =
-                    if (videoSongsOnly) {
-                        listOf(FILTER_VIDEO to stringResource(R.string.filter_videos))
-                    } else {
+                    listOf(
+                        null to stringResource(R.string.filter_all),
+                        FILTER_SONG to stringResource(R.string.filter_songs),
+                    ).let { baseChips ->
+                        if (!hideVideoSongs || musicVideoPlayback) {
+                            baseChips + (FILTER_VIDEO to stringResource(R.string.filter_videos))
+                        } else {
+                            baseChips
+                        }
+                    } +
                         listOf(
-                            null to stringResource(R.string.filter_all),
-                            FILTER_SONG to stringResource(R.string.filter_songs),
-                        ).let { baseChips ->
-                            if (!hideVideoSongs || musicVideoPlayback) {
-                                baseChips + (FILTER_VIDEO to stringResource(R.string.filter_videos))
-                            } else {
-                                baseChips
-                            }
-                        } +
-                            listOf(
-                                FILTER_ALBUM to stringResource(R.string.filter_albums),
-                                FILTER_ARTIST to stringResource(R.string.filter_artists),
-                                FILTER_COMMUNITY_PLAYLIST to stringResource(R.string.filter_community_playlists),
-                                FILTER_FEATURED_PLAYLIST to stringResource(R.string.filter_featured_playlists),
-                                FILTER_PODCAST to stringResource(R.string.filter_podcasts),
-                                FILTER_EPISODE to stringResource(R.string.filter_episodes),
-                                FILTER_PROFILE to stringResource(R.string.filter_profiles),
-                            )
-                    }
+                            FILTER_ALBUM to stringResource(R.string.filter_albums),
+                            FILTER_ARTIST to stringResource(R.string.filter_artists),
+                            FILTER_COMMUNITY_PLAYLIST to stringResource(R.string.filter_community_playlists),
+                            FILTER_FEATURED_PLAYLIST to stringResource(R.string.filter_featured_playlists),
+                            FILTER_PODCAST to stringResource(R.string.filter_podcasts),
+                            FILTER_EPISODE to stringResource(R.string.filter_episodes),
+                            FILTER_PROFILE to stringResource(R.string.filter_profiles),
+                        )
 
                 ChipsRow(
                     chips = visibleChips,
@@ -563,7 +536,7 @@ fun OnlineSearchResult(
                             }
                         }
 
-                        if (itemsPage?.items?.isEmpty() == true && itemsPage?.continuation == null) {
+                        if (itemsPage?.items?.isEmpty() == true) {
                             item {
                                 EmptyPlaceholder(
                                     icon = R.drawable.search,

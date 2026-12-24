@@ -43,6 +43,7 @@ import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.constants.AudioQualityKey
 import com.metrolist.music.constants.AutoDownloadOnLikeKey
 import com.metrolist.music.constants.AutoOpenPhotoFrameKey
+import com.metrolist.music.constants.AutoPlayOnLaunchKey
 import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
 import com.metrolist.music.constants.CrossfadeGaplessKey
@@ -93,6 +94,7 @@ import com.metrolist.music.ui.component.encodeDayTimes
 import com.metrolist.music.constants.SleepTimerFadeOutKey
 import com.metrolist.music.constants.SleepTimerStopAfterCurrentSongKey
 import com.metrolist.music.ui.utils.getLoudnessLevelLabel
+import com.metrolist.music.tv.tvLocalizedString
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -216,6 +218,10 @@ fun PlayerSettings(
     )
     val (resumeOnBluetoothConnect, onResumeOnBluetoothConnectChange) = rememberPreference(
         ResumeOnBluetoothConnectKey,
+        defaultValue = false
+    )
+    val (autoPlayOnLaunch, onAutoPlayOnLaunchChange) = rememberPreference(
+        AutoPlayOnLaunchKey,
         defaultValue = false
     )
     val (keepScreenOn, onKeepScreenOnChange) = rememberPreference(
@@ -1132,6 +1138,27 @@ fun PlayerSettings(
                         )
                     },
                     onClick = { onResumeOnBluetoothConnectChange(!resumeOnBluetoothConnect) }
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.play),
+                    title = { Text(tvLocalizedString(R.string.auto_play_on_launch, R.string.auto_play_on_launch_zh_tw)) },
+                    description = { Text(tvLocalizedString(R.string.auto_play_on_launch_desc, R.string.auto_play_on_launch_desc_zh_tw)) },
+                    trailingContent = {
+                        Switch(
+                            checked = autoPlayOnLaunch,
+                            onCheckedChange = onAutoPlayOnLaunchChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (autoPlayOnLaunch) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { onAutoPlayOnLaunchChange(!autoPlayOnLaunch) }
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.screenshot),

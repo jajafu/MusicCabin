@@ -49,7 +49,6 @@ fun TvLibraryPage(
     scope: CoroutineScope,
     syncUtils: SyncUtils,
     ready: Boolean,
-    videoSongsOnly: Boolean = false,
     modifier: Modifier = Modifier,
     onOpenLocalPlaylist: (String) -> Unit,
     onAddToPlaylist: (SongItem) -> Unit,
@@ -57,11 +56,6 @@ fun TvLibraryPage(
     val likedSongsFlow = remember(database) { database.likedSongs(SongSortType.CREATE_DATE, descending = true) }
     val savedPlaylistsFlow = remember(database) { database.playlistsByCreateDateAsc() }
     val likedSongs by likedSongsFlow.collectAsStateWithLifecycle(initialValue = null)
-    val visibleLikedSongs = remember(likedSongs, videoSongsOnly) {
-        likedSongs?.let { list ->
-            if (videoSongsOnly) list.filter { it.song.isVideo } else list
-        }
-    }
     val savedPlaylists by savedPlaylistsFlow.collectAsStateWithLifecycle(initialValue = null)
     var activeTab by rememberSaveable { mutableStateOf(TvLibraryTab.LIKED) }
     val likedTitle = tvLocalizedString(R.string.tv_liked_songs, R.string.tv_liked_songs_zh_tw)
@@ -74,14 +68,7 @@ fun TvLibraryPage(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "library_heading") {
-            TvHeading(
-                text = tvLocalizedString(R.string.tv_library, R.string.tv_library_zh_tw),
-                label = if (videoSongsOnly) {
-                    tvLocalizedString(R.string.tv_video_songs_only, R.string.tv_video_songs_only_zh_tw)
-                } else {
-                    null
-                },
-            )
+            TvHeading(tvLocalizedString(R.string.tv_library, R.string.tv_library_zh_tw))
         }
         item(key = "library_tabs") {
             Row(
@@ -89,7 +76,7 @@ fun TvLibraryPage(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 4.dp),
             ) {
-                val likedSuffix = visibleLikedSongs?.let { " (${it.size})" }.orEmpty()
+                val likedSuffix = likedSongs?.let { " (${it.size})" }.orEmpty()
                 val playlistsSuffix = savedPlaylists?.let { " (${it.size})" }.orEmpty()
                 TvButton(
                     text = "$likedTitle$likedSuffix",
@@ -107,7 +94,7 @@ fun TvLibraryPage(
         }
         when (activeTab) {
             TvLibraryTab.LIKED -> {
-                val songs = visibleLikedSongs
+                val songs = likedSongs
                 if (songs == null) {
                     item(key = "liked_loading") {
                         Row(
@@ -163,17 +150,10 @@ fun TvLibraryPage(
                     if (songs.isEmpty()) {
                         item(key = "liked_empty") {
                             TvMessage(
-                                if (videoSongsOnly) {
-                                    tvLocalizedString(
-                                        R.string.tv_video_songs_only_empty,
-                                        R.string.tv_video_songs_only_empty_zh_tw,
-                                    )
-                                } else {
-                                    tvLocalizedString(
-                                        R.string.tv_empty_liked_songs,
-                                        R.string.tv_empty_liked_songs_zh_tw,
-                                    )
-                                },
+                                tvLocalizedString(
+                                    R.string.tv_empty_liked_songs,
+                                    R.string.tv_empty_liked_songs_zh_tw,
+                                ),
                             )
                         }
                     }

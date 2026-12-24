@@ -41,32 +41,6 @@ interface Queue {
             } else {
                 this
             }
-
-        fun filterVideoSongsOnly(enabled: Boolean = false): Status {
-            if (!enabled) return this
-            val selected = items.getOrNull(mediaItemIndex)
-            val filtered =
-                items.mapIndexedNotNull { index, item ->
-                    if (index == mediaItemIndex || item.metadata?.isOfficialMusicVideo == true) {
-                        item
-                    } else {
-                        null
-                    }
-                }
-            if (filtered.isEmpty()) {
-                return copy(items = emptyList(), mediaItemIndex = 0)
-            }
-            val newIndex =
-                if (selected != null) {
-                    items.take(mediaItemIndex).count { it.metadata?.isOfficialMusicVideo == true }
-                } else {
-                    0
-                }
-            return copy(
-                items = filtered,
-                mediaItemIndex = newIndex,
-            )
-        }
     }
 }
 
@@ -82,13 +56,6 @@ fun List<MediaItem>.filterExplicit(enabled: Boolean = true) =
 fun List<MediaItem>.filterVideoSongs(disableVideos: Boolean = false) =
     if (disableVideos) {
         filterNot { it.metadata?.isVideoSong == true }
-    } else {
-        this
-    }
-
-fun List<MediaItem>.filterVideoSongsOnly(enabled: Boolean = false) =
-    if (enabled) {
-        filter { it.metadata?.isOfficialMusicVideo == true }
     } else {
         this
     }

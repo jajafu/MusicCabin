@@ -1,7 +1,6 @@
 package com.metrolist.innertube.models
 
 import com.metrolist.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_ATV
-import com.metrolist.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_OMV
 
 sealed class YTItem {
     abstract val id: String
@@ -42,9 +41,6 @@ data class SongItem(
 ) : YTItem() {
     val isVideoSong: Boolean
         get() = musicVideoType != null && musicVideoType != MUSIC_VIDEO_TYPE_ATV
-
-    val isOfficialMusicVideo: Boolean
-        get() = musicVideoType == MUSIC_VIDEO_TYPE_OMV
 
     override val shareLink: String
         get() = "https://music.youtube.com/watch?v=$id"
@@ -174,13 +170,6 @@ fun <T : YTItem> List<T>.filterExplicit(enabled: Boolean = true) =
 fun <T : YTItem> List<T>.filterVideoSongs(disableVideos: Boolean = false) =
     if (disableVideos) {
         filterNot { it is SongItem && it.isVideoSong }
-    } else {
-        this
-    }
-
-fun <T : YTItem> List<T>.filterVideoSongsOnly(enabled: Boolean = false) =
-    if (enabled) {
-        filter { it is SongItem && it.isOfficialMusicVideo }
     } else {
         this
     }

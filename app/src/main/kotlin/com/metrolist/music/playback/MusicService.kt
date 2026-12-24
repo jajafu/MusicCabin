@@ -116,6 +116,7 @@ import com.metrolist.music.constants.StreamSourceVisionOSKey
 import com.metrolist.music.constants.StreamSourceWebCreatorKey
 import com.metrolist.music.constants.StreamSourceWebRemixKey
 import com.metrolist.music.constants.AutoplayKey
+import com.metrolist.music.constants.AutoPlayOnLaunchKey
 import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
 import com.metrolist.music.constants.CrossfadeGaplessKey
@@ -145,7 +146,6 @@ import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.MusicVideoPlaybackKey
 import com.metrolist.music.constants.MusicVideoQuality
 import com.metrolist.music.constants.MusicVideoQualityKey
-import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.constants.HistoryDuration
 import com.metrolist.music.constants.LastFMUseNowPlaying
 import com.metrolist.music.constants.MediaSessionConstants
@@ -218,7 +218,6 @@ import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import com.metrolist.music.playback.queues.filterExplicit
 import com.metrolist.music.playback.queues.filterVideoSongs
-import com.metrolist.music.playback.queues.filterVideoSongsOnly
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.utils.CoilBitmapLoader
@@ -566,8 +565,6 @@ class MusicService :
     private var cachedHideExplicit = false
     @Volatile
     private var cachedHideVideoSongs = false
-    @Volatile
-    private var cachedVideoSongsOnly = false
     @Volatile
     private var cachedMusicVideoPlayback = false
     // Active Photo Frame KTV screens explicitly switched to MV mode (ref-counted by screen token).
@@ -1409,12 +1406,6 @@ class MusicService :
         }
         scope.launch {
             dataStore.data
-                .map { it[VideoSongsOnlyKey] ?: false }
-                .distinctUntilChanged()
-                .collect { cachedVideoSongsOnly = it }
-        }
-        scope.launch {
-            dataStore.data
                 .map { it[MusicVideoPlaybackKey] ?: false }
                 .distinctUntilChanged()
                 .collect { enabled ->
@@ -1506,6 +1497,7 @@ class MusicService :
         }
 
         if (startupPrefs!![PersistentQueueKey] ?: true) {
+            val autoPlayOnLaunch = startupPrefs!![AutoPlayOnLaunchKey] ?: false
             val queueFile = filesDir.resolve(PERSISTENT_QUEUE_FILE)
             if (queueFile.exists()) {
                 runCatching {
@@ -1522,7 +1514,7 @@ class MusicService :
                             if (isActive) {
                                 playQueue(
                                     queue = restoredQueue,
-                                    playWhenReady = false,
+                                    playWhenReady = autoPlayOnLaunch,
                                 )
                             }
                         }
@@ -2375,7 +2367,6 @@ class MusicService :
                             .getInitialStatus()
                             .filterExplicit(dataStore.get(HideExplicitKey, false))
                             .filterVideoSongs(hideVideoSongsForQueue())
-                            .filterVideoSongsOnly(videoSongsOnlyForQueue())
                     }
                 if (!playbackRequestTracker.isActive(requestToken) || currentQueue !== queue) {
                     return@launch
@@ -2426,7 +2417,6 @@ class MusicService :
         seed: MediaMetadata,
     ): MediaSession.MediaItemsWithStartPosition? {
         val radioQueue = YouTubeQueue.radio(seed)
-        val videoSongsOnly = videoSongsOnlyForQueue()
         val initialStatus =
             try {
                 withContext(Dispatchers.IO) {
@@ -2445,7 +2435,7 @@ class MusicService :
         val plan =
             buildVoiceRadioMediaPlan(
                 seed = seed.toMediaItem(),
-                radioItems = initialStatus.items.filterVideoSongsOnly(videoSongsOnly),
+                radioItems = initialStatus.items,
             )
         withContext(Dispatchers.Main.immediate) {
             resetPlaybackRecoveryForUserAction()
@@ -2488,7 +2478,6 @@ class MusicService :
                     )
 
                 try {
-                    val videoSongsOnly = videoSongsOnlyForQueue()
                     val initialStatus =
                         withContext(Dispatchers.IO) {
                             radioQueue
@@ -2507,11 +2496,9 @@ class MusicService :
                     }
 
                     val radioItems =
-                        initialStatus.items
-                            .filter { item ->
-                                item.mediaId != currentMediaId
-                            }
-                            .filterVideoSongsOnly(videoSongsOnly)
+                        initialStatus.items.filter { item ->
+                            item.mediaId != currentMediaId
+                        }
 
                     if (radioItems.isNotEmpty()) {
                         replaceUpcomingItemsWithRadio(
@@ -2546,7 +2533,6 @@ class MusicService :
                                 ?.map { it.toMediaItem() }
                                 ?.filterExplicit(cachedHideExplicit)
                                 ?.filterVideoSongs(cachedHideVideoSongs)
-                                ?.filterVideoSongsOnly(cachedVideoSongsOnly)
                                 .orEmpty()
 
                         if (radioItems.isNotEmpty()) {
@@ -3172,7 +3158,6 @@ class MusicService :
                                             queue.nextPage()
                                                 .filterExplicit(cachedHideExplicit)
                                                 .filterVideoSongs(cachedHideVideoSongs)
-                                                .filterVideoSongsOnly(cachedVideoSongsOnly)
                                         isRadio = isRadio || (queue is YouTubeQueue && queue.isRadioQueue)
                                         playableItems =
                                             noveltyFilter.select(pageItems)
@@ -3192,8 +3177,7 @@ class MusicService :
                                                         noveltyFilter.select(
                                                             radioItems
                                                                 .filterExplicit(cachedHideExplicit)
-                                                                .filterVideoSongs(cachedHideVideoSongs)
-                                                                .filterVideoSongsOnly(cachedVideoSongsOnly),
+                                                                .filterVideoSongs(cachedHideVideoSongs),
                                                         )
                                                     if (playableItems.isNotEmpty() ||
                                                         !radioQueue.hasNextPage() ||
@@ -4878,9 +4862,6 @@ class MusicService :
      */
     private suspend fun hideVideoSongsForQueue(): Boolean =
         dataStore.shouldHideVideoSongsInApp()
-
-    private suspend fun videoSongsOnlyForQueue(): Boolean =
-        dataStore.get(VideoSongsOnlyKey, false)
 
     private fun isVideoRenderEffectivelyActive(): Boolean =
         videoRenderTokens.isActive() || videoRenderDisableJob?.isActive == true

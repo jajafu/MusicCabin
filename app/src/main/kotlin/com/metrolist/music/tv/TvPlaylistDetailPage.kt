@@ -65,7 +65,6 @@ fun TvPlaylistDetailPage(
     scope: CoroutineScope,
     syncUtils: SyncUtils,
     ready: Boolean,
-    videoSongsOnly: Boolean = false,
     modifier: Modifier = Modifier,
     onAddToPlaylist: (SongItem) -> Unit,
     onDeleted: () -> Unit,
@@ -80,7 +79,6 @@ fun TvPlaylistDetailPage(
                 scope = scope,
                 syncUtils = syncUtils,
                 ready = ready,
-                videoSongsOnly = videoSongsOnly,
                 modifier = modifier,
                 onAddToPlaylist = onAddToPlaylist,
                 onDeleted = onDeleted,
@@ -95,7 +93,6 @@ fun TvPlaylistDetailPage(
                 scope = scope,
                 syncUtils = syncUtils,
                 ready = ready,
-                videoSongsOnly = videoSongsOnly,
                 modifier = modifier,
                 onAddToPlaylist = onAddToPlaylist,
                 onBack = onBack,
@@ -111,17 +108,13 @@ private fun TvLocalPlaylistDetail(
     scope: CoroutineScope,
     syncUtils: SyncUtils,
     ready: Boolean,
-    videoSongsOnly: Boolean,
     modifier: Modifier,
     onAddToPlaylist: (SongItem) -> Unit,
     onDeleted: () -> Unit,
     onBack: () -> Unit,
 ) {
     val playlist by database.playlist(playlistId).collectAsStateWithLifecycle(initialValue = null)
-    val allEntries by database.playlistSongs(playlistId).collectAsStateWithLifecycle(initialValue = emptyList())
-    val entries = remember(allEntries, videoSongsOnly) {
-        if (videoSongsOnly) allEntries.filter { it.song.song.isVideo } else allEntries
-    }
+    val entries by database.playlistSongs(playlistId).collectAsStateWithLifecycle(initialValue = emptyList())
     var confirmDelete by remember { mutableStateOf(false) }
     val addLabel = tvLocalizedString(R.string.tv_add_to_playlist, R.string.tv_add_to_playlist_zh_tw)
     val saveLabel = tvLocalizedString(R.string.tv_save, R.string.tv_save_zh_tw)
@@ -142,11 +135,11 @@ private fun TvLocalPlaylistDetail(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "detail_header") {
-            val displayedSongCount = if (videoSongsOnly) entries.size else playlist?.songCount
             TvDetailHeader(
                 title = entity.name,
                 subtitle =
-                    displayedSongCount
+                    playlist
+                        ?.songCount
                         ?.takeIf { it > 0 }
                         ?.let { tvLocalizedString(R.string.tv_songs_count, R.string.tv_songs_count_zh_tw, it) }
                         .orEmpty(),
@@ -174,13 +167,7 @@ private fun TvLocalPlaylistDetail(
         }
         if (entries.isEmpty()) {
             item(key = "local_empty") {
-                TvMessage(
-                    if (videoSongsOnly) {
-                        tvLocalizedString(R.string.tv_video_songs_only_empty, R.string.tv_video_songs_only_empty_zh_tw)
-                    } else {
-                        tvLocalizedString(R.string.tv_playlist_empty, R.string.tv_playlist_empty_zh_tw)
-                    },
-                )
+                TvMessage(tvLocalizedString(R.string.tv_playlist_empty, R.string.tv_playlist_empty_zh_tw))
             }
         }
         itemsIndexed(entries, key = { _, entry -> "local_${entry.map.songId}_${entry.map.position}" }) { index, entry ->
@@ -228,7 +215,6 @@ private fun TvOnlinePlaylistDetail(
     scope: CoroutineScope,
     syncUtils: SyncUtils,
     ready: Boolean,
-    videoSongsOnly: Boolean,
     modifier: Modifier,
     onAddToPlaylist: (SongItem) -> Unit,
     onBack: () -> Unit,
@@ -295,34 +281,23 @@ private fun TvOnlinePlaylistDetail(
         return
     }
 
-    val visibleSongs = remember(loaded.songs, videoSongsOnly) {
-        if (videoSongsOnly) loaded.songs.filter { it.isOfficialMusicVideo } else loaded.songs
-    }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "detail_header") {
-            val countText =
-                if (videoSongsOnly) {
-                    visibleSongs.size.takeIf { it > 0 }?.let {
-                        tvLocalizedString(R.string.tv_songs_count, R.string.tv_songs_count_zh_tw, it)
-                    }
-                } else {
-                    loaded.playlist.songCountText
-                }
             TvDetailHeader(
                 title = loaded.playlist.title,
-                subtitle = listOfNotNull(loaded.playlist.author?.name, countText).joinToString(" · "),
+                subtitle = listOfNotNull(loaded.playlist.author?.name, loaded.playlist.songCountText).joinToString(" · "),
                 thumbnailUrl = loaded.playlist.thumbnail,
                 primaryLabel = tvLocalizedString(R.string.tv_play_all, R.string.tv_play_all_zh_tw),
-                primaryEnabled = ready && visibleSongs.isNotEmpty(),
+                primaryEnabled = ready && loaded.songs.isNotEmpty(),
                 onPrimary = {
                     playerConnection?.playQueue(
                         YouTubePlaylistQueue(
                             playlistId = browseId,
                             playlistTitle = loaded.playlist.title,
-                            initialSongs = visibleSongs,
+                            initialSongs = loaded.songs,
                             initialContinuation = loaded.songsContinuation,
                         ),
                     )
@@ -338,18 +313,12 @@ private fun TvOnlinePlaylistDetail(
                 onBack = onBack,
             )
         }
-        if (visibleSongs.isEmpty()) {
+        if (loaded.songs.isEmpty()) {
             item(key = "online_empty") {
-                TvMessage(
-                    if (videoSongsOnly) {
-                        tvLocalizedString(R.string.tv_video_songs_only_empty, R.string.tv_video_songs_only_empty_zh_tw)
-                    } else {
-                        tvLocalizedString(R.string.tv_playlist_empty, R.string.tv_playlist_empty_zh_tw)
-                    },
-                )
+                TvMessage(tvLocalizedString(R.string.tv_playlist_empty, R.string.tv_playlist_empty_zh_tw))
             }
         }
-        itemsIndexed(visibleSongs, key = { _, song -> "online_${song.id}" }) { index, song ->
+        itemsIndexed(loaded.songs, key = { _, song -> "online_${song.id}" }) { index, song ->
             TvOnlineSongRow(
                 song = song,
                 database = database,
@@ -362,7 +331,7 @@ private fun TvOnlinePlaylistDetail(
                         YouTubePlaylistQueue(
                             playlistId = browseId,
                             playlistTitle = loaded.playlist.title,
-                            initialSongs = visibleSongs,
+                            initialSongs = loaded.songs,
                             initialContinuation = loaded.songsContinuation,
                             startIndex = index,
                         ),

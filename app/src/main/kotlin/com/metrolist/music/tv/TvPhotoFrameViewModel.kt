@@ -9,7 +9,6 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.photo.FrameError
 import com.metrolist.music.photo.FrameSelectionType
 import com.metrolist.music.photo.FrameSettings
@@ -102,11 +101,9 @@ class TvPhotoFrameViewModel @Inject constructor(
     // controller reads it from the receiver's background threads.
     @Volatile private var playerConnection: PlayerConnection? = null
     @Volatile private var listenTogetherGuest = false
-    @Volatile private var videoSongsOnly = false
     private val songRequests = FrameSongRequestController(
         playerProvider = { playerConnection },
         guestProvider = { listenTogetherGuest },
-        videoSongsOnlyProvider = { videoSongsOnly },
     )
 
     fun attachPlayer(connection: PlayerConnection?) {
@@ -118,11 +115,6 @@ class TvPhotoFrameViewModel @Inject constructor(
     }
 
     init {
-        context.dataStore.data
-            .map { it[VideoSongsOnlyKey] ?: false }
-            .distinctUntilChanged()
-            .onEach { videoSongsOnly = it }
-            .launchIn(viewModelScope)
         // UNREADABLE is often transient (USB not ready yet on entry): hold it for
         // the grace window and show it only if it still persists afterwards. Any
         // other error is actionable and surfaces immediately.

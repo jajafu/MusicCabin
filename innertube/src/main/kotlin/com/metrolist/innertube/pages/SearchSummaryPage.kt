@@ -16,7 +16,6 @@ import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.innertube.models.filterExplicit
 import com.metrolist.innertube.models.filterVideoSongs
-import com.metrolist.innertube.models.filterVideoSongsOnly
 import com.metrolist.innertube.models.filterYoutubeShorts
 import com.metrolist.innertube.models.filterAiArtists
 import com.metrolist.innertube.models.filterHiddenArtists
@@ -66,8 +65,6 @@ data class SearchSummaryPage(
         } else {
             this
         }
-
-    fun filterVideoSongsOnly(enabled: Boolean = false) = filterItems { it.filterVideoSongsOnly(enabled) }
 
     fun filterYoutubeShorts(enabled: Boolean = false) =
         if (enabled) {

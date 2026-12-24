@@ -40,9 +40,6 @@ data class MediaMetadata(
     val isVideoSong: Boolean
         get() = musicVideoType != null && musicVideoType != MUSIC_VIDEO_TYPE_ATV
 
-    val isOfficialMusicVideo: Boolean
-        get() = musicVideoType == MUSIC_VIDEO_TYPE_OMV
-
     data class Artist(
         val id: String?,
         val name: String,

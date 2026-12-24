@@ -46,7 +46,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -80,7 +79,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
-import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -100,7 +98,6 @@ import com.metrolist.music.constants.CheckForUpdatesKey
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.HideYoutubeShortsKey
-import com.metrolist.music.constants.VideoSongsOnlyKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
@@ -112,7 +109,6 @@ import com.metrolist.music.utils.SyncUtils
 import com.metrolist.music.utils.Updater
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
-import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.ui.utils.resize
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -145,16 +141,9 @@ fun TvScreen(
     val quickPicksTitle = stringResource(R.string.tv_quick_picks)
     val addToPlaylistLabel = tvLocalizedString(R.string.tv_add_to_playlist, R.string.tv_add_to_playlist_zh_tw)
     val saveLabel = tvLocalizedString(R.string.tv_save, R.string.tv_save_zh_tw)
-    val videoSongsOnly by rememberPreference(
-        VideoSongsOnlyKey,
-        defaultValue = false,
-    )
     val quickPicksFlow = remember(database) { database.quickPicks() }
     val quickPicks by quickPicksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val localSongs = remember(quickPicks, videoSongsOnly) {
-        val base = if (videoSongsOnly) quickPicks.filter { it.song.isVideo } else quickPicks
-        base.take(6)
-    }
+    val localSongs = remember(quickPicks) { quickPicks.take(6) }
     val ready by playerConnection?.service?.isPlayerReady?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(false) }
     val playing by playerConnection?.isEffectivelyPlaying?.collectAsStateWithLifecycle()
@@ -309,12 +298,11 @@ fun TvScreen(
         page = TvPage.PLAYLIST
     }
 
-    LaunchedEffect(homeReload, videoSongsOnly) {
+    LaunchedEffect(homeReload) {
         // Guard against a cancelled (superseded) request overwriting the
         // state of its replacement: only the latest request may publish.
         val activeRequest = homeReload
-        val activeVideoOnly = videoSongsOnly
-        fun isCurrent() = activeRequest == homeReload && activeVideoOnly == videoSongsOnly
+        fun isCurrent() = activeRequest == homeReload
         homeLoading = true
         homeFailed = false
         try {
@@ -325,89 +313,26 @@ fun TvScreen(
                 val seen = hashSetOf<String>()
                 val seenPlaylists = hashSetOf<String>()
                 buildList {
-                    if (activeVideoOnly) {
-                        var homePage = YouTube.home().getOrThrow()
-                        var pagesFetched = 1
-                        while (size < 4) {
-                            for (section in homePage.sections) {
-                                if (size == 4) break
-                                val songs = filterTvSongItems(
-                                    items = section.items.filterIsInstance<SongItem>(),
-                                    hideExplicit = hideExplicit,
-                                    hideVideos = hideVideos,
-                                    hideShorts = hideShorts,
-                                    videoSongsOnly = true,
-                                )
-                                    .filter { it.id !in seen }
-                                    .take(8)
-                                if (songs.isEmpty()) continue
-                                seen.addAll(songs.map { it.id })
-                                add(
-                                    TvSongSection(
-                                        section.title.ifBlank { recommendationTitle },
-                                        section.label,
-                                        songs,
-                                    ),
-                                )
-                            }
-                            val nextContinuation = homePage.continuation
-                            if (size >= 4 || nextContinuation == null || pagesFetched >= 4) break
-                            homePage = YouTube.home(continuation = nextContinuation).getOrNull() ?: break
-                            pagesFetched++
-                        }
-                        if (size < 2) {
-                            val charts = YouTube.getChartsPage().getOrNull()
-                            if (charts != null) {
-                                for (section in charts.sections) {
-                                    if (size == 4) break
-                                    val songs = filterTvSongItems(
-                                        items = section.items.filterIsInstance<SongItem>(),
-                                        hideExplicit = hideExplicit,
-                                        hideVideos = hideVideos,
-                                        hideShorts = hideShorts,
-                                        videoSongsOnly = true,
-                                    )
-                                        .filter { it.id !in seen }
-                                        .take(8)
-                                    if (songs.isEmpty()) continue
-                                    seen.addAll(songs.map { it.id })
-                                    add(
-                                        TvSongSection(
-                                            section.title.ifBlank { recommendationTitle },
-                                            null,
-                                            songs,
-                                        ),
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        for (section in YouTube.home().getOrThrow().sections) {
-                            if (size == 4) break
-                            val songs = filterTvSongItems(
-                                items = section.items.filterIsInstance<SongItem>(),
-                                hideExplicit = hideExplicit,
-                                hideVideos = hideVideos,
-                                hideShorts = hideShorts,
-                                videoSongsOnly = false,
-                            )
-                                .filter { it.id !in seen }
-                                .take(6)
-                            val playlists = section.items.filterIsInstance<PlaylistItem>()
-                                .filter { it.id !in seenPlaylists }
-                                .take(6)
-                            if (songs.isEmpty() && playlists.isEmpty()) continue
-                            seen.addAll(songs.map { it.id })
-                            seenPlaylists.addAll(playlists.map { it.id })
-                            add(
-                                TvSongSection(
-                                    section.title.ifBlank { recommendationTitle },
-                                    section.label,
-                                    songs,
-                                    playlists,
-                                ),
-                            )
-                        }
+                    for (section in YouTube.home().getOrThrow().sections) {
+                        if (size == 4) break
+                        val songs = section.items.filterIsInstance<SongItem>()
+                            .filterExplicit(hideExplicit)
+                            .filterVideoSongs(hideVideos)
+                            .filterYoutubeShorts(hideShorts)
+                            .filter { it.id !in seen }
+                            .take(6)
+                        val playlists = section.items.filterIsInstance<PlaylistItem>()
+                            .filter { it.id !in seenPlaylists }
+                            .take(6)
+                        if (songs.isEmpty() && playlists.isEmpty()) continue
+                        seen.addAll(songs.map { it.id })
+                        seenPlaylists.addAll(playlists.map { it.id })
+                        add(TvSongSection(
+                            section.title.ifBlank { recommendationTitle },
+                            section.label,
+                            songs,
+                            playlists,
+                        ))
                     }
                 }
             }
@@ -422,15 +347,14 @@ fun TvScreen(
         }
     }
 
-    LaunchedEffect(searchTerm, searchReload, videoSongsOnly) {
+    LaunchedEffect(searchTerm, searchReload) {
         if (searchTerm.isBlank()) return@LaunchedEffect
         // Same superseded-request guard as the home effect above: rapid
         // consecutive searches must not let the cancelled request publish
         // a stale failure or loading state.
         val activeTerm = searchTerm
         val activeRequest = searchReload
-        val activeVideoOnly = videoSongsOnly
-        fun isCurrent() = activeTerm == searchTerm && activeRequest == searchReload && activeVideoOnly == videoSongsOnly
+        fun isCurrent() = activeTerm == searchTerm && activeRequest == searchReload
         searchLoading = true
         searchFailed = false
         searchSongs = emptyList()
@@ -439,15 +363,11 @@ fun TvScreen(
                 val hideExplicit = context.dataStore.get(HideExplicitKey, false)
                 val hideVideos = context.dataStore.get(HideVideoSongsKey, false)
                 val hideShorts = context.dataStore.get(HideYoutubeShortsKey, false)
-                val filter =
-                    if (activeVideoOnly) YouTube.SearchFilter.FILTER_VIDEO else YouTube.SearchFilter.FILTER_SONG
-                filterTvSongItems(
-                    items = YouTube.search(searchTerm, filter).getOrThrow().items.filterIsInstance<SongItem>(),
-                    hideExplicit = hideExplicit,
-                    hideVideos = hideVideos,
-                    hideShorts = hideShorts,
-                    videoSongsOnly = activeVideoOnly,
-                )
+                YouTube.search(searchTerm, YouTube.SearchFilter.FILTER_SONG)
+                    .getOrThrow().items.filterIsInstance<SongItem>()
+                    .filterExplicit(hideExplicit)
+                    .filterVideoSongs(hideVideos)
+                    .filterYoutubeShorts(hideShorts)
                     .distinctBy { it.id }
                     .take(50)
             }
@@ -648,22 +568,6 @@ fun TvScreen(
                                 }
                             }
                         }
-                        item(key = "tv_video_songs_only_toggle") {
-                            TvVideoSongsOnlyCard(
-                                checked = videoSongsOnly,
-                                onToggle = {
-                                    val next = !videoSongsOnly
-                                    tvScope.launch(Dispatchers.IO) {
-                                        context.dataStore.edit { prefs ->
-                                            prefs[VideoSongsOnlyKey] = next
-                                            if (next) {
-                                                prefs[HideVideoSongsKey] = false
-                                            }
-                                        }
-                                    }
-                                },
-                            )
-                        }
                         if (localSongs.isNotEmpty()) {
                             item(key = "quick_picks_heading") {
                                 TvHeading(
@@ -761,29 +665,14 @@ fun TvScreen(
                                 }
                             }
                         }
-                        if (!homeLoading && localSongs.isEmpty() && homeSections.isEmpty() && !homeFailed) {
-                            item {
-                                TvMessage(
-                                    if (videoSongsOnly) {
-                                        tvLocalizedString(R.string.tv_video_songs_only_empty, R.string.tv_video_songs_only_empty_zh_tw)
-                                    } else {
-                                        stringResource(R.string.tv_empty_home)
-                                    },
-                                )
-                            }
+                        if (!homeLoading && quickPicks.isEmpty() && homeSections.isEmpty() && !homeFailed) {
+                            item { TvMessage(stringResource(R.string.tv_empty_home)) }
                         }
                     }
                 }
                 TvPage.SEARCH -> {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TvHeading(
-                            text = stringResource(R.string.search),
-                            label = if (videoSongsOnly) {
-                                tvLocalizedString(R.string.tv_video_songs_only, R.string.tv_video_songs_only_zh_tw)
-                            } else {
-                                null
-                            },
-                        )
+                        TvHeading(stringResource(R.string.search))
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -857,15 +746,7 @@ fun TvScreen(
                                 }
                             }
                             if (searchTerm.isNotBlank() && !searchLoading && !searchFailed && searchSongs.isEmpty()) {
-                                item {
-                                    TvMessage(
-                                        if (videoSongsOnly) {
-                                            tvLocalizedString(R.string.tv_video_songs_only_empty, R.string.tv_video_songs_only_empty_zh_tw)
-                                        } else {
-                                            stringResource(R.string.tv_no_results)
-                                        },
-                                    )
-                                }
+                                item { TvMessage(stringResource(R.string.tv_no_results)) }
                             }
                         }
                     }
@@ -963,7 +844,6 @@ fun TvScreen(
                         scope = tvScope,
                         syncUtils = syncUtils,
                         ready = ready,
-                        videoSongsOnly = videoSongsOnly,
                         modifier = Modifier.weight(1f),
                         onOpenLocalPlaylist = { openPlaylist(TvPlaylistTarget.Local(it)) },
                         onAddToPlaylist = { addToPlaylistSong = it },
@@ -983,7 +863,6 @@ fun TvScreen(
                             scope = tvScope,
                             syncUtils = syncUtils,
                             ready = ready,
-                            videoSongsOnly = videoSongsOnly,
                             modifier = Modifier.weight(1f),
                             onAddToPlaylist = { addToPlaylistSong = it },
                             onDeleted = {
@@ -1140,81 +1019,6 @@ fun TvScreen(
                 syncUtils = syncUtils,
                 scope = tvScope,
                 onDismiss = { addToPlaylistSong = null },
-            )
-        }
-    }
-}
-
-internal fun filterTvSongItems(
-    items: List<SongItem>,
-    hideExplicit: Boolean,
-    hideVideos: Boolean,
-    hideShorts: Boolean,
-    videoSongsOnly: Boolean,
-): List<SongItem> =
-    items
-        .filterExplicit(hideExplicit)
-        .let { if (videoSongsOnly) it.filter { song -> song.isOfficialMusicVideo } else it.filterVideoSongs(hideVideos) }
-        .filterYoutubeShorts(hideShorts)
-
-@Composable
-private fun TvVideoSongsOnlyCard(
-    checked: Boolean,
-    onToggle: () -> Unit,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(12.dp)
-    Surface(
-        onClick = onToggle,
-        shape = shape,
-        color = when {
-            focused -> colors.primaryContainer
-            checked -> colors.surfaceContainerHigh
-            else -> colors.surfaceContainer
-        },
-        border = when {
-            focused -> BorderStroke(3.dp, colors.onSurface)
-            checked -> BorderStroke(2.dp, colors.primary)
-            else -> BorderStroke(1.dp, colors.outlineVariant)
-        },
-        modifier = Modifier
-            .fillMaxWidth()
-            .onFocusChanged { focused = it.isFocused },
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.music_video),
-                contentDescription = null,
-                tint = if (checked || focused) colors.primary else colors.onSurfaceVariant,
-                modifier = Modifier.size(24.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = tvLocalizedString(R.string.tv_video_songs_only, R.string.tv_video_songs_only_zh_tw),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (focused) colors.onPrimaryContainer else colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = tvLocalizedString(R.string.tv_video_songs_only_desc, R.string.tv_video_songs_only_desc_zh_tw),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (focused) colors.onPrimaryContainer.copy(alpha = 0.85f) else colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Switch(
-                checked = checked,
-                onCheckedChange = null,
             )
         }
     }
