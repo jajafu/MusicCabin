@@ -573,11 +573,12 @@ class WirelessMicProtocolTest {
             override fun write(samples: ShortArray, count: Int) {
                 val copy = samples.copyOf(count)
                 writtenFrames.add(copy)
-                val first = copy[0].toInt()
-                val last = copy[count - 1].toInt()
-                if (first > 10_000 && last > 10_000) {
+                // Stereo interleaved PCM: sample 0 is left channel start, count - 2 is left channel end.
+                val startWindowPeak = (0 until minOf(count, 40) step 2).maxOfOrNull { abs(copy[it].toInt()) } ?: 0
+                val endWindowPeak = (maxOf(0, count - 40) until count step 2).maxOfOrNull { abs(copy[it].toInt()) } ?: 0
+                if (startWindowPeak > 10_000 && endWindowPeak > 10_000) {
                     sawRealAudio.set(true)
-                } else if (sawRealAudio.get() && first > 5_000 && last in 0..500) {
+                } else if (sawRealAudio.get() && startWindowPeak > 5_000 && endWindowPeak < 1_000) {
                     // Smooth fade-to-zero concealment starts near previous amplitude and decays to ~0.
                     concealmentObservedLatch.countDown()
                 }
@@ -598,6 +599,7 @@ class WirelessMicProtocolTest {
             onStateChanged = {},
         )
         host.setNoiseGateEnabled(false)
+        host.setKtvEffect(WirelessMicKtvEffect.OFF)
         assertTrue(host.start().running)
 
         val framesSent = AtomicInteger(0)
@@ -608,7 +610,10 @@ class WirelessMicProtocolTest {
                 if (stopped) return -1
                 val idx = framesSent.incrementAndGet()
                 if (idx <= 8) {
-                    buffer.fill(16_000, 0, count)
+                    // 1 kHz cosine completes exact cycles per 480-sample frame so every frame boundary is at peak.
+                    for (i in 0 until count) {
+                        buffer[i] = (16_000.0 * kotlin.math.cos(2.0 * Math.PI * 1000.0 * i / 48_000.0)).toInt().toShort()
+                    }
                     Thread.sleep(10)
                     return count
                 }
@@ -853,6 +858,177 @@ class WirelessMicProtocolTest {
             client.stop()
             host.stop()
             assertFalse(host.isRunning)
+        }
+    }
+
+    @Test
+    fun vocalProcessorBoostsQuietVoiceAndCompressesLoudVoiceCleanly() {
+        val processor = WirelessMicVocalProcessor(48_000)
+        processor.configure(WirelessMicKtvEffect.OFF, 0f)
+
+        val frameSamples = 480
+        val monoIn = FloatArray(frameSamples)
+        val stereoOut = ShortArray(frameSamples * 2)
+
+        // Quiet singing signal (~-28 dBFS, amplitude 0.04 at 440 Hz)
+        var quietSumSq = 0.0
+        repeat(20) { block ->
+            for (i in 0 until frameSamples) {
+                val sampleIdx = block * frameSamples + i
+                monoIn[i] = 0.04f * kotlin.math.sin(2.0 * Math.PI * 440.0 * sampleIdx / 48_000.0).toFloat()
+            }
+            processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+            if (block >= 10) {
+                for (i in 0 until frameSamples) {
+                    val v = stereoOut[i * 2] / 32768.0
+                    quietSumSq += v * v
+                }
+            }
+        }
+        val quietOutRms = kotlin.math.sqrt(quietSumSq / (10 * frameSamples))
+        val quietInRms = 0.04 / kotlin.math.sqrt(2.0)
+        val gainDb = 20.0 * kotlin.math.log10(quietOutRms / quietInRms)
+        assertTrue("Expected quiet vocals to receive >= +8 dB clean boost, got $gainDb dB", gainDb >= 8.0)
+
+        // Loud singing signal (~-4 dBFS, amplitude 0.63) should be compressed smoothly without hard saturation
+        processor.reset()
+        var loudPeak = 0
+        var loudSumSq = 0.0
+        repeat(20) { block ->
+            for (i in 0 until frameSamples) {
+                val sampleIdx = block * frameSamples + i
+                monoIn[i] = 0.63f * kotlin.math.sin(2.0 * Math.PI * 440.0 * sampleIdx / 48_000.0).toFloat()
+            }
+            processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+            if (block >= 10) {
+                for (i in 0 until frameSamples) {
+                    val s = abs(stereoOut[i * 2].toInt())
+                    if (s > loudPeak) loudPeak = s
+                    val v = stereoOut[i * 2] / 32768.0
+                    loudSumSq += v * v
+                }
+            }
+        }
+        val loudOutRms = kotlin.math.sqrt(loudSumSq / (10 * frameSamples))
+        assertTrue("Expected loud signal to stay loud and clear", loudOutRms > quietOutRms * 2.0)
+        assertTrue("Expected soft-clipped peak within 16-bit range", loudPeak <= 32767)
+    }
+
+    @Test
+    fun vocalProcessorProducesStereoKtvReverbAndEchoTailAndDecaysStably() {
+        val frameSamples = 480
+        val monoIn = FloatArray(frameSamples)
+        val stereoOut = ShortArray(frameSamples * 2)
+
+        for (effect in listOf(
+            WirelessMicKtvEffect.KTV_ROOM,
+            WirelessMicKtvEffect.CLASSIC_ECHO,
+            WirelessMicKtvEffect.CONCERT_HALL,
+        )) {
+            val processor = WirelessMicVocalProcessor(48_000)
+            processor.configure(effect, 0.8f)
+
+            // Feed 40 ms vocal burst (4 frames at 800 Hz)
+            repeat(4) { block ->
+                for (i in 0 until frameSamples) {
+                    val idx = block * frameSamples + i
+                    monoIn[i] = 0.15f * kotlin.math.sin(2.0 * Math.PI * 800.0 * idx / 48_000.0).toFloat()
+                }
+                processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+            }
+
+            // Feed silence and inspect 40 ms..350 ms window for echo/reverb tail and stereo spread
+            monoIn.fill(0f)
+            var tailEnergy = 0.0
+            var stereoDiffEnergy = 0.0
+            repeat(35) { block ->
+                processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+                if (block in 4..30) {
+                    for (i in 0 until frameSamples) {
+                        val l = stereoOut[i * 2] / 32768.0
+                        val r = stereoOut[i * 2 + 1] / 32768.0
+                        tailEnergy += l * l + r * r
+                        val diff = l - r
+                        stereoDiffEnergy += diff * diff
+                    }
+                }
+            }
+            assertTrue("Expected noticeable KTV tail for $effect", tailEnergy > 0.05)
+            assertTrue("Expected stereo spread in KTV tail for $effect", stereoDiffEnergy > 0.005)
+
+            // Continue feeding silence (~3 seconds) and verify stable decay (no runaway feedback)
+            var finalWindowPeak = 0
+            repeat(300) { block ->
+                processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+                if (block >= 290) {
+                    for (s in stereoOut) {
+                        val a = abs(s.toInt())
+                        if (a > finalWindowPeak) finalWindowPeak = a
+                    }
+                }
+            }
+            assertTrue("Expected KTV tail for $effect to decay stably, final peak=$finalWindowPeak", finalWindowPeak < 2500)
+        }
+
+        // OFF preset should leave negligible tail after short filter settle
+        val dryProcessor = WirelessMicVocalProcessor(48_000)
+        dryProcessor.configure(WirelessMicKtvEffect.OFF, 0.8f)
+        repeat(4) { block ->
+            for (i in 0 until frameSamples) {
+                val idx = block * frameSamples + i
+                monoIn[i] = 0.15f * kotlin.math.sin(2.0 * Math.PI * 800.0 * idx / 48_000.0).toFloat()
+            }
+            dryProcessor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+        }
+        monoIn.fill(0f)
+        repeat(6) {
+            dryProcessor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+        }
+        var dryTailPeak = 0
+        repeat(10) {
+            dryProcessor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+            for (s in stereoOut) {
+                val a = abs(s.toInt())
+                if (a > dryTailPeak) dryTailPeak = a
+            }
+        }
+        assertTrue("Expected OFF preset to have no echo/reverb tail, peak=$dryTailPeak", dryTailPeak < 50)
+    }
+
+    @Test
+    fun controllerMusicVolumeMultiplierAppliesOnlyWhenSingersAreConnected() {
+        try {
+            WirelessMicController.publishHostState {
+                WirelessMicHostState(running = false, musicVolume = 0.65f, singers = emptyList())
+            }
+            assertEquals(1.0f, WirelessMicController.musicVolumeMultiplier.value, 1e-4f)
+
+            // Running in standby (0 singers) keeps normal 100% music volume
+            WirelessMicController.publishHostState {
+                it.copy(running = true, singers = emptyList())
+            }
+            assertEquals(1.0f, WirelessMicController.musicVolumeMultiplier.value, 1e-4f)
+
+            // Connecting a singer lowers backing music to configured musicVolume
+            WirelessMicController.publishHostState {
+                it.copy(
+                    running = true,
+                    singers = listOf(ConnectedSingerState(micId = "mic-1", token = 1, name = "Singer")),
+                )
+            }
+            assertEquals(0.65f, WirelessMicController.musicVolumeMultiplier.value, 1e-4f)
+
+            // Adjusting backing music slider updates multiplier immediately
+            WirelessMicController.setHostMusicVolume(0.45f)
+            assertEquals(0.45f, WirelessMicController.musicVolumeMultiplier.value, 1e-4f)
+
+            // Disconnecting all singers restores 100% music volume
+            WirelessMicController.publishHostState {
+                it.copy(running = true, singers = emptyList())
+            }
+            assertEquals(1.0f, WirelessMicController.musicVolumeMultiplier.value, 1e-4f)
+        } finally {
+            WirelessMicController.publishHostState { WirelessMicHostState() }
         }
     }
 }

@@ -446,9 +446,10 @@ class MusicService :
         muted: Boolean = isMuted.value,
         sleepTimerMultiplier: Float = sleepTimerVolumeMultiplier.value,
         focusMultiplier: Float = audioFocusVolumeMultiplier.value,
+        wirelessMicMusicMultiplier: Float = com.metrolist.music.mic.WirelessMicController.musicVolumeMultiplier.value,
     ): Float {
         if (muted) return 0f
-        return (volume * sleepTimerMultiplier * focusMultiplier).coerceIn(0f, 1f)
+        return (volume * sleepTimerMultiplier * focusMultiplier * wirelessMicMusicMultiplier).coerceIn(0f, 1f)
     }
 
     private fun applyEffectiveVolume() {
@@ -1069,12 +1070,14 @@ class MusicService :
             isMuted,
             sleepTimerVolumeMultiplier,
             audioFocusVolumeMultiplier,
-        ) { volume, muted, timerMultiplier, focusMultiplier ->
+            com.metrolist.music.mic.WirelessMicController.musicVolumeMultiplier,
+        ) { volume, muted, timerMultiplier, focusMultiplier, micMusicMultiplier ->
             calculateEffectiveVolume(
                 volume = volume,
                 muted = muted,
                 sleepTimerMultiplier = timerMultiplier,
                 focusMultiplier = focusMultiplier,
+                wirelessMicMusicMultiplier = micMusicMultiplier,
             )
         }.collectLatest(scope) {
             if (!isCrossfading) {

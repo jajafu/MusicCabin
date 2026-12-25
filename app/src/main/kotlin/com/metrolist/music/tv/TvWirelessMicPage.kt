@@ -36,9 +36,12 @@ import androidx.compose.ui.unit.dp
 import com.metrolist.music.R
 import com.metrolist.music.mic.WirelessMicConstants
 import com.metrolist.music.mic.WirelessMicController
+import com.metrolist.music.mic.WirelessMicHostEngine
 import com.metrolist.music.mic.WirelessMicHostState
+import com.metrolist.music.mic.WirelessMicKtvEffect
 import com.metrolist.music.photo.FramePhotoQrCode
 import com.metrolist.music.ui.screens.MicLevelBar
+import com.metrolist.music.ui.screens.ktvEffectLabel
 import com.metrolist.music.ui.screens.micLocalizedError
 import kotlin.math.roundToInt
 
@@ -177,13 +180,118 @@ internal fun LazyListScope.tvWirelessMicHostItems(
                 }
                 OutlinedButton(
                     onClick = {
-                        val next = ((hostState.masterVolume * 10f).roundToInt() + 1).coerceAtMost(20) / 10f
+                        val maxTenths = (WirelessMicHostEngine.MAX_MASTER_VOLUME * 10f).roundToInt()
+                        val next = ((hostState.masterVolume * 10f).roundToInt() + 1).coerceAtMost(maxTenths) / 10f
                         WirelessMicController.setHostMasterVolume(next)
                     },
                     shape = TvFrameButtonShape,
                     modifier = Modifier.heightIn(min = 48.dp).tvFrameFocus(),
                 ) {
                     Text("+10%")
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = tvLocalizedString(
+                        R.string.wireless_mic_music_volume,
+                        R.string.wireless_mic_music_volume_zh_tw,
+                        (hostState.musicVolume * 100f).roundToInt(),
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = {
+                        val minTenths = (WirelessMicHostState.MIN_MUSIC_VOLUME * 10f).roundToInt()
+                        val next = ((hostState.musicVolume * 10f).roundToInt() - 1).coerceAtLeast(minTenths) / 10f
+                        WirelessMicController.setHostMusicVolume(next)
+                    },
+                    shape = TvFrameButtonShape,
+                    modifier = Modifier.heightIn(min = 48.dp).tvFrameFocus(),
+                ) {
+                    Text("-10%")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val next = ((hostState.musicVolume * 10f).roundToInt() + 1).coerceAtMost(10) / 10f
+                        WirelessMicController.setHostMusicVolume(next)
+                    },
+                    shape = TvFrameButtonShape,
+                    modifier = Modifier.heightIn(min = 48.dp).tvFrameFocus(),
+                ) {
+                    Text("+10%")
+                }
+            }
+            Text(
+                text = tvLocalizedString(
+                    R.string.wireless_mic_ktv_effect,
+                    R.string.wireless_mic_ktv_effect_zh_tw,
+                ),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            listOf(
+                listOf(WirelessMicKtvEffect.OFF, WirelessMicKtvEffect.KTV_ROOM),
+                listOf(WirelessMicKtvEffect.CLASSIC_ECHO, WirelessMicKtvEffect.CONCERT_HALL),
+            ).forEach { rowEffects ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    rowEffects.forEach { effect ->
+                        val selected = hostState.ktvEffect == effect
+                        OutlinedButton(
+                            onClick = { WirelessMicController.setHostKtvEffect(effect) },
+                            shape = TvFrameButtonShape,
+                            border = BorderStroke(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            ),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).tvFrameFocus(),
+                        ) {
+                            Text(ktvEffectLabel(effect))
+                        }
+                    }
+                }
+            }
+            if (hostState.ktvEffect != WirelessMicKtvEffect.OFF) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = tvLocalizedString(
+                            R.string.wireless_mic_ktv_intensity,
+                            R.string.wireless_mic_ktv_intensity_zh_tw,
+                            (hostState.ktvIntensity * 100f).roundToInt(),
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val next = ((hostState.ktvIntensity * 10f).roundToInt() - 1).coerceAtLeast(0) / 10f
+                            WirelessMicController.setHostKtvIntensity(next)
+                        },
+                        shape = TvFrameButtonShape,
+                        modifier = Modifier.heightIn(min = 48.dp).tvFrameFocus(),
+                    ) {
+                        Text("-10%")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val next = ((hostState.ktvIntensity * 10f).roundToInt() + 1).coerceAtMost(10) / 10f
+                            WirelessMicController.setHostKtvIntensity(next)
+                        },
+                        shape = TvFrameButtonShape,
+                        modifier = Modifier.heightIn(min = 48.dp).tvFrameFocus(),
+                    ) {
+                        Text("+10%")
+                    }
                 }
             }
             OutlinedButton(
@@ -320,7 +428,8 @@ internal fun LazyListScope.tvWirelessMicHostItems(
                         }
                         OutlinedButton(
                             onClick = {
-                                val next = ((singer.volume * 10f).roundToInt() + 1).coerceAtMost(20) / 10f
+                                val maxTenths = (WirelessMicHostEngine.MAX_SINGER_VOLUME * 10f).roundToInt()
+                                val next = ((singer.volume * 10f).roundToInt() + 1).coerceAtMost(maxTenths) / 10f
                                 WirelessMicController.setSingerVolume(singer.token, next)
                             },
                             shape = TvFrameButtonShape,

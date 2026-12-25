@@ -46,8 +46,8 @@ internal class AndroidMicAudioInput : MicAudioInput {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaRecorder.AudioSource.VOICE_PERFORMANCE)
             }
-            add(MediaRecorder.AudioSource.UNPROCESSED)
             add(MediaRecorder.AudioSource.MIC)
+            add(MediaRecorder.AudioSource.UNPROCESSED)
         }
         val candidateRates = listOf(
             WirelessMicConstants.TARGET_SAMPLE_RATE,
@@ -133,7 +133,7 @@ internal class WirelessMicClientEngine(
     private val hostAddressRaw: String,
     private val pairingCode: String,
     private val singerName: String,
-    initialGain: Float = 1.0f,
+    initialGain: Float = DEFAULT_CLIENT_GAIN,
     private val audioInputFactory: () -> MicAudioInput = { AndroidMicAudioInput() },
     private val onStateChanged: (WirelessMicClientState) -> Unit,
     private val onStopped: () -> Unit = {},
@@ -146,7 +146,7 @@ internal class WirelessMicClientEngine(
     private val stateLock = Any()
     @Volatile private var currentPhase: WirelessMicClientPhase = WirelessMicClientPhase.IDLE
     @Volatile private var muted: Boolean = false
-    @Volatile private var gain: Float = initialGain.coerceIn(0.25f, 2.5f)
+    @Volatile private var gain: Float = initialGain.coerceIn(MIN_CLIENT_GAIN, MAX_CLIENT_GAIN)
     @Volatile private var mutedByHost: Boolean = false
 
     @Volatile private var udpSocket: DatagramSocket? = null
@@ -215,7 +215,7 @@ internal class WirelessMicClientEngine(
     }
 
     fun setGain(value: Float) {
-        gain = value.coerceIn(0.25f, 2.5f)
+        gain = value.coerceIn(MIN_CLIENT_GAIN, MAX_CLIENT_GAIN)
         synchronized(stateLock) {
             if (running.get()) {
                 publishState(currentPhase)
@@ -634,6 +634,9 @@ internal class WirelessMicClientEngine(
 
     companion object {
         private const val TAG = "WirelessMicClientEngine"
+        const val MIN_CLIENT_GAIN = 0.5f
+        const val MAX_CLIENT_GAIN = 4.0f
+        const val DEFAULT_CLIENT_GAIN = 1.5f
 
         private val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

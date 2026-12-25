@@ -193,7 +193,7 @@ internal class WirelessMicJitterBuffer(
         out: FloatArray,
         count: Int,
         noiseGateEnabled: Boolean = false,
-        gateThresholdDb: Float = -46f,
+        gateThresholdDb: Float = -54f,
     ): Boolean {
         var hadRealAudio = false
         synchronized(lock) {
@@ -302,7 +302,7 @@ internal class WirelessMicJitterBuffer(
             } else {
                 gateReleaseCoeff * env + (1f - gateReleaseCoeff) * level
             }
-            val targetGain = if (env >= threshold) 1f else 0.06f
+            val targetGain = if (env >= threshold) 1f else 0.10f
             gain = if (targetGain > gain) {
                 gateGainAttack * gain + (1f - gateGainAttack) * targetGain
             } else {

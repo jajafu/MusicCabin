@@ -4,6 +4,22 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.28
+
+### 中文
+
+- 改善「**無線麥克風**」收音量偏小與伴奏蓋過人聲的問題，並新增 **KTV 立體聲回音／殘響效果**：
+  - **人聲響度增強與立體聲混音（`WirelessMicVocalProcessor`）**：主機端混音器升級為立體聲 `AudioTrack` 輸出，內建 85 Hz 高通濾波（濾除風聲、噴麥與車室低頻雜音）、2.5 kHz 人聲明亮度增強與軟拐點人聲壓縮＋自動補償增益（對一般手機輕唱訊號提升約 +11 dB，高音飆唱時平滑限幅不破音）；同時調整手機收音優先順序（`VOICE_PERFORMANCE` → `MIC` → `UNPROCESSED`）、提高預設收音增益至 150%（範圍 50%–400%）、放寬主機總音量至 300% 與個別歌手音量至 250%，並將噪音閘門門檻調降至 -54 dBFS 避免誤切輕聲演唱。
+  - **伴奏音樂音量平衡**：主機端（手機／車機無線麥克風頁、相框 KTV／相框 KTV 2 設定面板與 Android TV）新增「**伴奏音樂音量**」滑桿（10%–100%，預設 65%），有麥克風連線時自動調低背景音樂讓歌聲清晰浮現，不需暫停音樂就能聽見人聲；所有麥克風斷線或關閉主機後自動恢復原音量。
+  - **KTV 回音效果**：於主機端即時軟體 DSP 實作 4 種風格（**原聲**、**KTV 包廂**〔預設〕、**經典回音**、**演唱會**）與 **回音強度（0%–100%）** 調整，結合預延遲、阻尼立體聲殘響與暖聲濾波雙聲道回音，適用所有手機、車機與 Android TV 且不增加乾聲延遲；版本 code 354，無資料庫 schema 變更。
+
+### English
+
+- Improved **Wireless Microphone** vocal loudness against backing music and added built-in **stereo KTV echo / reverb effects**:
+  - **Vocal loudness chain & stereo mixing (`WirelessMicVocalProcessor`)**: Upgraded the host mixer `AudioTrack` to stereo output with a zero-allocation real-time vocal chain featuring an 85 Hz high-pass filter, gentle 2.5 kHz vocal presence lift, and a soft-knee vocal compressor with ~+11 dB makeup gain (raising typical handheld phone vocals clearly above music while smoothly limiting loud peaks). Also prioritized `VOICE_PERFORMANCE` → `MIC` → `UNPROCESSED` capture sources, raised default sender mic gain to 150% (50%–400%), widened host master volume to 300% and per-singer volume to 250%, and lowered the noise gate threshold to -54 dBFS so soft singing is not choked.
+  - **Backing music volume balance**: Added a **Backing music volume** control (10%–100%, default 65%) across Phone/Car Wireless Mic, Photo Frame KTV / KTV 2 settings, and Android TV host screens; automatically reduces backing music while at least one microphone is connected and restores 100% volume once all microphones disconnect or the host stops.
+  - **KTV echo / reverb presets**: Added pure-Kotlin real-time stereo KTV reverb + warm band-limited echo with four presets (**Original**, **KTV Room** [default], **Classic Echo**, **Concert Hall**) and an **Echo intensity (0%–100%)** control, working reliably on phones, Android car head units, and Android TV with zero extra dry-vocal latency; version code 354, no database schema change.
+
 ## 13.8.27
 
 ### 中文

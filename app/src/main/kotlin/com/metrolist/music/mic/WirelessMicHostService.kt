@@ -129,7 +129,9 @@ class WirelessMicHostService : Service() {
                     onStateChanged = { state ->
                         if (startGeneration.get() != gen) return@WirelessMicHostEngine
                         if (engine !== hostEngine && state.running) return@WirelessMicHostEngine
-                        WirelessMicController.publishHostState { state }
+                        WirelessMicController.publishHostState { prev ->
+                            state.copy(musicVolume = prev.musicVolume)
+                        }
                         if (state.running) {
                             val summary = if (state.singers.isEmpty()) {
                                 "${state.hostAddress.orEmpty()} · ${state.pairingCode}"
@@ -154,6 +156,8 @@ class WirelessMicHostService : Service() {
                 val current = WirelessMicController.hostState.value
                 hostEngine.setMasterVolume(current.masterVolume)
                 hostEngine.setNoiseGateEnabled(current.noiseGateEnabled)
+                hostEngine.setKtvEffect(current.ktvEffect)
+                hostEngine.setKtvIntensity(current.ktvIntensity)
 
                 val started = hostEngine.start()
                 val stillCurrent = synchronized(lifecycleLock) {

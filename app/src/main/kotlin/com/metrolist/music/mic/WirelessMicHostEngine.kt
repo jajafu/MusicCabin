@@ -33,7 +33,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.roundToInt
 
 /** Abstraction over [AudioTrack] so [WirelessMicHostEngine] can be unit-tested on JVM. */
 internal interface MicAudioOutput : AutoCloseable {
@@ -46,13 +45,13 @@ internal class AndroidMicAudioOutput(
 ) : MicAudioOutput {
     private val minBufBytes = AudioTrack.getMinBufferSize(
         sampleRate,
-        AudioFormat.CHANNEL_OUT_MONO,
+        AudioFormat.CHANNEL_OUT_STEREO,
         AudioFormat.ENCODING_PCM_16BIT,
-    ).coerceAtLeast(WirelessMicConstants.TARGET_FRAME_SAMPLES * 2)
+    ).coerceAtLeast(WirelessMicConstants.TARGET_FRAME_SAMPLES * 4)
 
-    private val bufferBytes = maxOf(minBufBytes, WirelessMicConstants.TARGET_FRAME_SAMPLES * 2 * 4)
+    private val bufferBytes = maxOf(minBufBytes, WirelessMicConstants.TARGET_FRAME_SAMPLES * 4 * 4)
     private val trackLock = Any()
-    private val primeSilence = ShortArray(WirelessMicConstants.TARGET_FRAME_SAMPLES)
+    private val primeSilence = ShortArray(WirelessMicConstants.TARGET_FRAME_SAMPLES * 2)
 
     private var track: AudioTrack? = createTrack(sampleRate, bufferBytes)
     private var playing = false
@@ -147,7 +146,7 @@ internal class AndroidMicAudioOutput(
                             AudioFormat.Builder()
                                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                                 .setSampleRate(sampleRate)
-                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                                 .build(),
                         )
                         .setBufferSizeInBytes(bufferBytes)
@@ -215,6 +214,9 @@ internal class WirelessMicHostEngine(
 
     @Volatile private var masterVolume: Float = 1.0f
     @Volatile private var noiseGateEnabled: Boolean = true
+    @Volatile private var ktvEffect: WirelessMicKtvEffect = WirelessMicKtvEffect.KTV_ROOM
+    @Volatile private var ktvIntensity: Float = WirelessMicVocalProcessor.DEFAULT_KTV_INTENSITY
+    private val vocalProcessor = WirelessMicVocalProcessor(WirelessMicConstants.TARGET_SAMPLE_RATE)
 
     private var httpServer: ServerSocket? = null
     private var audioSocket: DatagramSocket? = null
@@ -306,6 +308,8 @@ internal class WirelessMicHostEngine(
                 running = false,
                 masterVolume = masterVolume,
                 noiseGateEnabled = noiseGateEnabled,
+                ktvEffect = ktvEffect,
+                ktvIntensity = ktvIntensity,
                 error = e.message ?: "Host start failed",
                 errorCode = WirelessMicError.START_FAILED,
             )
@@ -392,6 +396,8 @@ internal class WirelessMicHostEngine(
                     running = false,
                     masterVolume = masterVolume,
                     noiseGateEnabled = noiseGateEnabled,
+                    ktvEffect = ktvEffect,
+                    ktvIntensity = ktvIntensity,
                 ),
             )
         }
@@ -404,7 +410,7 @@ internal class WirelessMicHostEngine(
     }
 
     fun setMasterVolume(volume: Float) {
-        masterVolume = volume.coerceIn(0f, 2.0f)
+        masterVolume = volume.coerceIn(0f, MAX_MASTER_VOLUME)
         publishState()
     }
 
@@ -413,9 +419,22 @@ internal class WirelessMicHostEngine(
         publishState()
     }
 
+    fun setKtvEffect(effect: WirelessMicKtvEffect) {
+        ktvEffect = effect
+        vocalProcessor.configure(effect, ktvIntensity)
+        publishState()
+    }
+
+    fun setKtvIntensity(intensity: Float) {
+        val clamped = intensity.coerceIn(0f, 1f)
+        ktvIntensity = clamped
+        vocalProcessor.configure(ktvEffect, clamped)
+        publishState()
+    }
+
     fun setSingerVolume(token: Int, volume: Float) {
         singers[token]?.let {
-            it.volume = volume.coerceIn(0f, 2.0f)
+            it.volume = volume.coerceIn(0f, MAX_SINGER_VOLUME)
             publishState()
         }
     }
@@ -689,13 +708,16 @@ internal class WirelessMicHostEngine(
         val frameSamples = WirelessMicConstants.TARGET_FRAME_SAMPLES
         val singerScratch = FloatArray(frameSamples)
         val mixFloat = FloatArray(frameSamples)
-        val outShort = ShortArray(frameSamples)
+        val outStereoShort = ShortArray(frameSamples * 2)
         val statusBuf = ByteArray(WirelessMicConstants.HEADER_BYTES)
 
         val frameNs = WirelessMicConstants.FRAME_DURATION_MS * 1_000_000L
         var nextTickNs = System.nanoTime()
         var lastUiPublishMonoMs = 0L
         var lastMetricsMonoMs = 0L
+        var hadActiveSlots = false
+
+        vocalProcessor.configure(ktvEffect, ktvIntensity)
 
         while (running.get()) {
             val nowMonoMs = monotonicMs()
@@ -715,6 +737,10 @@ internal class WirelessMicHostEngine(
             val out = audioOutput
 
             if (activeSlots.isEmpty()) {
+                if (hadActiveSlots) {
+                    vocalProcessor.reset()
+                    hadActiveSlots = false
+                }
                 out?.pause()
                 if (removedAny) publishState()
                 try {
@@ -725,6 +751,7 @@ internal class WirelessMicHostEngine(
                 nextTickNs = System.nanoTime()
                 continue
             }
+            hadActiveSlots = true
 
             mixFloat.fill(0f)
             val master = masterVolume
@@ -754,18 +781,20 @@ internal class WirelessMicHostEngine(
                 if (slot.mutedByHost || slot.senderMuted || slot.volume <= 0.001f) {
                     continue
                 }
-                val gain = slot.volume * master
+                val gain = slot.volume
                 for (i in 0 until frameSamples) {
                     mixFloat[i] += singerScratch[i] * gain
                 }
             }
 
-            for (i in 0 until frameSamples) {
-                val clipped = softClip(mixFloat[i])
-                outShort[i] = (clipped * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
-            }
+            vocalProcessor.processMonoToStereoPcm(
+                monoInput = mixFloat,
+                frameSamples = frameSamples,
+                masterVolume = master,
+                stereoOutShort = outStereoShort,
+            )
 
-            out?.write(outShort, frameSamples)
+            out?.write(outStereoShort, outStereoShort.size)
 
             if (removedAny || nowMonoMs - lastUiPublishMonoMs >= 200L) {
                 lastUiPublishMonoMs = nowMonoMs
@@ -844,6 +873,8 @@ internal class WirelessMicHostEngine(
             pairingCode = code,
             masterVolume = masterVolume,
             noiseGateEnabled = noiseGateEnabled,
+            ktvEffect = ktvEffect,
+            ktvIntensity = ktvIntensity,
             singers = singers.values
                 .sortedBy { it.order }
                 .map { slot ->
@@ -907,6 +938,8 @@ internal class WirelessMicHostEngine(
 
     companion object {
         private const val TAG = "WirelessMicHostEngine"
+        const val MAX_MASTER_VOLUME = 3.0f
+        const val MAX_SINGER_VOLUME = 2.5f
         private val pendingCleanup = AtomicReference<CountDownLatch?>(null)
 
         fun awaitPendingCleanup(timeoutMs: Long = 800L) {

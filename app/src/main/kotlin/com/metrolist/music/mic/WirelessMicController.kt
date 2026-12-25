@@ -62,11 +62,20 @@ data class WirelessMicHostState(
     val qrUrl: String? = null,
     val pairingCode: String = "",
     val masterVolume: Float = 1.0f,
+    val musicVolume: Float = DEFAULT_MUSIC_VOLUME,
     val noiseGateEnabled: Boolean = true,
+    val ktvEffect: WirelessMicKtvEffect = WirelessMicKtvEffect.KTV_ROOM,
+    val ktvIntensity: Float = WirelessMicVocalProcessor.DEFAULT_KTV_INTENSITY,
     val singers: List<ConnectedSingerState> = emptyList(),
     val error: String? = null,
     val errorCode: WirelessMicError? = null,
-)
+) {
+    companion object {
+        const val MIN_MUSIC_VOLUME = 0.10f
+        const val MAX_MUSIC_VOLUME = 1.0f
+        const val DEFAULT_MUSIC_VOLUME = 0.65f
+    }
+}
 
 data class WirelessMicClientState(
     val phase: WirelessMicClientPhase = WirelessMicClientPhase.IDLE,
@@ -75,7 +84,7 @@ data class WirelessMicClientState(
     val singerName: String = "",
     val muted: Boolean = false,
     val mutedByHost: Boolean = false,
-    val gain: Float = 1.0f,
+    val gain: Float = WirelessMicClientEngine.DEFAULT_CLIENT_GAIN,
     val levelDb: Float = -96f,
     val latencyMs: Float = 0f,
     val jitterMs: Float = 0f,
@@ -94,6 +103,14 @@ object WirelessMicController {
 
     private val _hostState = MutableStateFlow(WirelessMicHostState())
     val hostState: StateFlow<WirelessMicHostState> = _hostState.asStateFlow()
+
+    /**
+     * Live backing-music volume multiplier applied by [com.metrolist.music.playback.MusicService].
+     * Automatically reduces music to [WirelessMicHostState.musicVolume] while at least one
+     * wireless microphone is connected, and restores 1.0f once all mics disconnect or host stops.
+     */
+    private val _musicVolumeMultiplier = MutableStateFlow(1.0f)
+    val musicVolumeMultiplier: StateFlow<Float> = _musicVolumeMultiplier.asStateFlow()
 
     private val _clientState = MutableStateFlow(WirelessMicClientState())
     val clientState: StateFlow<WirelessMicClientState> = _clientState.asStateFlow()
@@ -133,7 +150,7 @@ object WirelessMicController {
         activeHostEngine = null
         engine?.stop()
         appContext.stopService(Intent(appContext, WirelessMicHostService::class.java))
-        _hostState.update {
+        publishHostState {
             it.copy(
                 running = false,
                 hostAddress = null,
@@ -150,18 +167,37 @@ object WirelessMicController {
     }
 
     fun setHostMasterVolume(volume: Float) {
-        val clamped = volume.coerceIn(0f, 2.0f)
-        _hostState.update { it.copy(masterVolume = clamped) }
+        val clamped = volume.coerceIn(0f, WirelessMicHostEngine.MAX_MASTER_VOLUME)
+        publishHostState { it.copy(masterVolume = clamped) }
         activeHostEngine?.setMasterVolume(clamped)
     }
 
+    fun setHostMusicVolume(volume: Float) {
+        val clamped = volume.coerceIn(
+            WirelessMicHostState.MIN_MUSIC_VOLUME,
+            WirelessMicHostState.MAX_MUSIC_VOLUME,
+        )
+        publishHostState { it.copy(musicVolume = clamped) }
+    }
+
+    fun setHostKtvEffect(effect: WirelessMicKtvEffect) {
+        publishHostState { it.copy(ktvEffect = effect) }
+        activeHostEngine?.setKtvEffect(effect)
+    }
+
+    fun setHostKtvIntensity(intensity: Float) {
+        val clamped = intensity.coerceIn(0f, 1f)
+        publishHostState { it.copy(ktvIntensity = clamped) }
+        activeHostEngine?.setKtvIntensity(clamped)
+    }
+
     fun setHostNoiseGate(enabled: Boolean) {
-        _hostState.update { it.copy(noiseGateEnabled = enabled) }
+        publishHostState { it.copy(noiseGateEnabled = enabled) }
         activeHostEngine?.setNoiseGateEnabled(enabled)
     }
 
     fun setSingerVolume(token: Int, volume: Float) {
-        activeHostEngine?.setSingerVolume(token, volume.coerceIn(0f, 2.0f))
+        activeHostEngine?.setSingerVolume(token, volume.coerceIn(0f, WirelessMicHostEngine.MAX_SINGER_VOLUME))
     }
 
     fun setSingerMuted(token: Int, muted: Boolean) {
@@ -246,13 +282,30 @@ object WirelessMicController {
     }
 
     fun setClientGain(gain: Float) {
-        val clamped = gain.coerceIn(0.25f, 2.5f)
+        val clamped = gain.coerceIn(
+            WirelessMicClientEngine.MIN_CLIENT_GAIN,
+            WirelessMicClientEngine.MAX_CLIENT_GAIN,
+        )
         _clientState.update { it.copy(gain = clamped) }
         activeClientEngine?.setGain(clamped)
     }
 
     internal fun publishHostState(transform: (WirelessMicHostState) -> WirelessMicHostState) {
-        _hostState.update(transform)
+        var nextState: WirelessMicHostState? = null
+        _hostState.update { prev ->
+            val updated = transform(prev)
+            nextState = updated
+            updated
+        }
+        val state = nextState ?: _hostState.value
+        _musicVolumeMultiplier.value = if (state.running && state.singers.isNotEmpty()) {
+            state.musicVolume.coerceIn(
+                WirelessMicHostState.MIN_MUSIC_VOLUME,
+                WirelessMicHostState.MAX_MUSIC_VOLUME,
+            )
+        } else {
+            1.0f
+        }
     }
 
     internal fun publishClientState(transform: (WirelessMicClientState) -> WirelessMicClientState) {

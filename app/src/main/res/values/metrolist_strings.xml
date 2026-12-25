@@ -1672,6 +1672,22 @@
     <string name="wireless_mic_address_zh_tw" translatable="false">主機位址：%1$s</string>
     <string name="wireless_mic_master_volume">Mic master volume: %1$d%%</string>
     <string name="wireless_mic_master_volume_zh_tw" translatable="false">麥克風總音量：%1$d%%</string>
+    <string name="wireless_mic_music_volume">Backing music volume: %1$d%%</string>
+    <string name="wireless_mic_music_volume_zh_tw" translatable="false">伴奏音樂音量：%1$d%%</string>
+    <string name="wireless_mic_music_volume_hint">Lowers music while a microphone is connected so vocals stay clear</string>
+    <string name="wireless_mic_music_volume_hint_zh_tw" translatable="false">麥克風連線時自動調低伴奏音量，讓歌聲更清楚（斷線後自動恢復）</string>
+    <string name="wireless_mic_ktv_effect">KTV echo effect</string>
+    <string name="wireless_mic_ktv_effect_zh_tw" translatable="false">KTV 回音效果</string>
+    <string name="wireless_mic_ktv_effect_off">Original</string>
+    <string name="wireless_mic_ktv_effect_off_zh_tw" translatable="false">原聲</string>
+    <string name="wireless_mic_ktv_effect_room">KTV Room</string>
+    <string name="wireless_mic_ktv_effect_room_zh_tw" translatable="false">KTV 包廂</string>
+    <string name="wireless_mic_ktv_effect_echo">Classic Echo</string>
+    <string name="wireless_mic_ktv_effect_echo_zh_tw" translatable="false">經典回音</string>
+    <string name="wireless_mic_ktv_effect_hall">Concert Hall</string>
+    <string name="wireless_mic_ktv_effect_hall_zh_tw" translatable="false">演唱會</string>
+    <string name="wireless_mic_ktv_intensity">Echo intensity: %1$d%%</string>
+    <string name="wireless_mic_ktv_intensity_zh_tw" translatable="false">回音強度：%1$d%%</string>
     <string name="wireless_mic_noise_gate">Noise gate</string>
     <string name="wireless_mic_noise_gate_zh_tw" translatable="false">噪音閘門</string>
     <string name="wireless_mic_noise_gate_desc">Reduce background road noise and speaker bleed when not singing</string>

@@ -41,6 +41,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -83,13 +84,16 @@ import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
 import com.metrolist.music.mic.ConnectedSingerState
 import com.metrolist.music.mic.DiscoveredMicHost
+import com.metrolist.music.mic.WirelessMicClientEngine
 import com.metrolist.music.mic.WirelessMicClientPhase
 import com.metrolist.music.mic.WirelessMicClientState
 import com.metrolist.music.mic.WirelessMicConstants
 import com.metrolist.music.mic.WirelessMicController
 import com.metrolist.music.mic.WirelessMicDiscovery
 import com.metrolist.music.mic.WirelessMicError
+import com.metrolist.music.mic.WirelessMicHostEngine
 import com.metrolist.music.mic.WirelessMicHostState
+import com.metrolist.music.mic.WirelessMicKtvEffect
 import com.metrolist.music.mic.WirelessMicNetUtils
 import com.metrolist.music.photo.FramePhotoQrCode
 import com.metrolist.music.ui.component.IconButton
@@ -359,7 +363,7 @@ private fun WirelessMicSenderSection(
             Slider(
                 value = clientState.gain,
                 onValueChange = { WirelessMicController.setClientGain(it) },
-                valueRange = 0.25f..2.5f,
+                valueRange = WirelessMicClientEngine.MIN_CLIENT_GAIN..WirelessMicClientEngine.MAX_CLIENT_GAIN,
             )
         }
 
@@ -673,7 +677,7 @@ internal fun WirelessMicHostSection(
         }
     }
 
-    // Master volume + noise gate
+    // Master volume + backing music balance + KTV echo + noise gate
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = micLocalizedString(
@@ -686,8 +690,84 @@ internal fun WirelessMicHostSection(
         Slider(
             value = hostState.masterVolume,
             onValueChange = { WirelessMicController.setHostMasterVolume(it) },
-            valueRange = 0f..2.0f,
+            valueRange = 0f..WirelessMicHostEngine.MAX_MASTER_VOLUME,
         )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = micLocalizedString(
+                R.string.wireless_mic_music_volume,
+                R.string.wireless_mic_music_volume_zh_tw,
+                (hostState.musicVolume * 100f).roundToInt(),
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (!compact) {
+            Text(
+                text = micLocalizedString(
+                    R.string.wireless_mic_music_volume_hint,
+                    R.string.wireless_mic_music_volume_hint_zh_tw,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Slider(
+            value = hostState.musicVolume,
+            onValueChange = { WirelessMicController.setHostMusicVolume(it) },
+            valueRange = WirelessMicHostState.MIN_MUSIC_VOLUME..WirelessMicHostState.MAX_MUSIC_VOLUME,
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = micLocalizedString(
+                R.string.wireless_mic_ktv_effect,
+                R.string.wireless_mic_ktv_effect_zh_tw,
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        val effectPairs = listOf(
+            listOf(WirelessMicKtvEffect.OFF, WirelessMicKtvEffect.KTV_ROOM),
+            listOf(WirelessMicKtvEffect.CLASSIC_ECHO, WirelessMicKtvEffect.CONCERT_HALL),
+        )
+        effectPairs.forEach { rowEffects ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowEffects.forEach { effect ->
+                    FilterChip(
+                        selected = hostState.ktvEffect == effect,
+                        onClick = { WirelessMicController.setHostKtvEffect(effect) },
+                        label = {
+                            Text(
+                                text = ktvEffectLabel(effect),
+                                maxLines = 1,
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+        if (hostState.ktvEffect != WirelessMicKtvEffect.OFF) {
+            Text(
+                text = micLocalizedString(
+                    R.string.wireless_mic_ktv_intensity,
+                    R.string.wireless_mic_ktv_intensity_zh_tw,
+                    (hostState.ktvIntensity * 100f).roundToInt(),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Slider(
+                value = hostState.ktvIntensity,
+                onValueChange = { WirelessMicController.setHostKtvIntensity(it) },
+                valueRange = 0f..1.0f,
+            )
+        }
     }
 
     Row(
@@ -794,7 +874,7 @@ private fun ConnectedSingerCard(singer: ConnectedSingerState) {
             Slider(
                 value = singer.volume,
                 onValueChange = { WirelessMicController.setSingerVolume(singer.token, it) },
-                valueRange = 0f..2.0f,
+                valueRange = 0f..WirelessMicHostEngine.MAX_SINGER_VOLUME,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -849,6 +929,14 @@ internal fun rememberWirelessMicActiveCount(): Int {
         if (st.running) st.singers.size else -1
     }
     return flow.collectAsStateWithLifecycle(initialValue = initial).value
+}
+
+@Composable
+internal fun ktvEffectLabel(effect: WirelessMicKtvEffect): String = when (effect) {
+    WirelessMicKtvEffect.OFF -> micLocalizedString(R.string.wireless_mic_ktv_effect_off, R.string.wireless_mic_ktv_effect_off_zh_tw)
+    WirelessMicKtvEffect.KTV_ROOM -> micLocalizedString(R.string.wireless_mic_ktv_effect_room, R.string.wireless_mic_ktv_effect_room_zh_tw)
+    WirelessMicKtvEffect.CLASSIC_ECHO -> micLocalizedString(R.string.wireless_mic_ktv_effect_echo, R.string.wireless_mic_ktv_effect_echo_zh_tw)
+    WirelessMicKtvEffect.CONCERT_HALL -> micLocalizedString(R.string.wireless_mic_ktv_effect_hall, R.string.wireless_mic_ktv_effect_hall_zh_tw)
 }
 
 @Composable
