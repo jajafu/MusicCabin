@@ -598,7 +598,9 @@ class WirelessMicProtocolTest {
             audioOutputFactory = { captureOutput },
             onStateChanged = {},
         )
+        host.setMasterVolume(1.0f)
         host.setNoiseGateEnabled(false)
+        host.setFrequencyShiftEnabled(false)
         host.setKtvEffect(WirelessMicKtvEffect.OFF)
         assertTrue(host.start().running)
 
@@ -1030,5 +1032,139 @@ class WirelessMicProtocolTest {
         } finally {
             WirelessMicController.publishHostState { WirelessMicHostState() }
         }
+    }
+
+    @Test
+    fun feedbackGuardDetectsAndSuppressesSimulatedHowlingLoop() {
+        val sr = 48_000
+        val guard = WirelessMicFeedbackGuard(sr.toFloat())
+        val frameSamples = 480
+
+        // Simulate a 40 ms acoustic feedback loop with a 1800 Hz narrowband room resonance
+        // whose open-loop gain is ~+3 dB (1.41x), seeded with tiny ambient noise.
+        val delaySamples = (sr * 0.040).toInt()
+        val delayLine = FloatArray(delaySamples)
+        var delayIdx = 0
+
+        // Narrow 2nd-order bandpass resonator centered at 1800 Hz (Q = 18, peak gain = 1.45)
+        val w0 = 2.0 * Math.PI * 1800.0 / sr
+        val alpha = kotlin.math.sin(w0) / (2.0 * 18.0)
+        val a0 = 1.0 + alpha
+        val b0 = (alpha * 1.45 / a0).toFloat()
+        val b2 = (-alpha * 1.45 / a0).toFloat()
+        val a1 = (-2.0 * kotlin.math.cos(w0) / a0).toFloat()
+        val a2 = ((1.0 - alpha) / a0).toFloat()
+        var rz1 = 0f
+        var rz2 = 0f
+
+        val buf = FloatArray(frameSamples)
+        var peakAfterStabilize = 0f
+        var maxOverallPeak = 0f
+        var rng = 1234567L
+
+        // Run 2.5 seconds (250 frames of 10 ms)
+        for (frame in 0 until 250) {
+            for (i in 0 until frameSamples) {
+                rng = rng * 6364136223846793005L + 1442695040888963407L
+                val noise = (((rng ushr 33).toInt() and 0x7FFF) / 32768f - 0.5f) * 0.002f
+                val delayed = delayLine[(delayIdx + i) % delaySamples]
+                val res = b0 * delayed + rz1
+                rz1 = -a1 * res + rz2
+                rz2 = b2 * delayed - a2 * res
+                buf[i] = (noise + res).coerceIn(-1f, 1f)
+            }
+            guard.process(buf, frameSamples)
+            for (i in 0 until frameSamples) {
+                delayLine[delayIdx] = buf[i]
+                if (++delayIdx >= delaySamples) delayIdx = 0
+                val a = abs(buf[i])
+                if (a > maxOverallPeak) maxOverallPeak = a
+                if (frame >= 180 && a > peakAfterStabilize) {
+                    peakAfterStabilize = a
+                }
+            }
+        }
+
+        val state = guard.state()
+        assertTrue(
+            "Expected FeedbackGuard to detect and notch 1800 Hz howl, state=$state, maxPeak=$maxOverallPeak, latePeak=$peakAfterStabilize",
+            state.notches >= 1 && state.confirmed >= 1,
+        )
+        assertTrue("Expected howling frequency near 1800 Hz, got ${state.hz}", abs(state.hz - 1800f) < 80f)
+        assertTrue("Expected howling loop to be suppressed well below saturation, peak=$peakAfterStabilize", peakAfterStabilize < 0.25f)
+    }
+
+    @Test
+    fun frequencyShifterShiftsSineByFiveHzWithFlatGainAndImageRejection() {
+        val sr = 48_000
+        val shifter = WirelessMicFrequencyShifter(sr, 5.0f)
+        // 1.5 seconds total: skip 0.5 s filter warm-up, analyze exact 1.0 s (integer cycles of 995/1000/1005 Hz).
+        val totalSamples = sr + sr / 2
+        val block = 480
+        val buf = FloatArray(block)
+        val captured = FloatArray(totalSamples)
+
+        for (offset in 0 until totalSamples step block) {
+            for (i in 0 until block) {
+                val n = offset + i
+                buf[i] = 0.5f * kotlin.math.sin(2.0 * Math.PI * 1000.0 * n / sr).toFloat()
+            }
+            shifter.processInPlace(buf, block)
+            buf.copyInto(captured, offset, 0, block)
+        }
+
+        val start = sr / 2
+        val len = sr
+        fun magAt(freqHz: Double): Double {
+            var re = 0.0
+            var im = 0.0
+            for (i in 0 until len) {
+                val angle = 2.0 * Math.PI * freqHz * i / sr
+                val s = captured[start + i].toDouble()
+                re += s * kotlin.math.cos(angle)
+                im -= s * kotlin.math.sin(angle)
+            }
+            return 2.0 * kotlin.math.sqrt(re * re + im * im) / len
+        }
+
+        val magPlus5 = magAt(1005.0)
+        val magOrig = magAt(1000.0)
+        val magMinus5 = magAt(995.0)
+
+        // Flat unity gain (~0.5 amplitude) shifted upward to 1005 Hz with > 30 dB rejection of 1000 Hz & 995 Hz
+        assertEquals(0.5, magPlus5, 0.02)
+        assertTrue("Expected > 30 dB carrier suppression (plus5=$magPlus5, orig=$magOrig)", magPlus5 > magOrig * 30.0)
+        assertTrue("Expected > 30 dB image sideband rejection (plus5=$magPlus5, minus5=$magMinus5)", magPlus5 > magMinus5 * 30.0)
+    }
+
+    @Test
+    fun vocalProcessorExpanderSuppressesQuietLeakageBelowThreshold() {
+        val processor = WirelessMicVocalProcessor(48_000)
+        processor.configure(WirelessMicKtvEffect.OFF, 0f)
+        processor.configureAntiHowling(feedbackGuardEnabled = false, frequencyShiftEnabled = false)
+
+        val frameSamples = 480
+        val monoIn = FloatArray(frameSamples)
+        val stereoOut = ShortArray(frameSamples * 2)
+
+        // Very quiet speaker bleed (-48 dBFS, amplitude 0.004) should NOT receive +10 dB boost
+        var bleedSumSq = 0.0
+        repeat(40) { block ->
+            for (i in 0 until frameSamples) {
+                val idx = block * frameSamples + i
+                monoIn[i] = 0.004f * kotlin.math.sin(2.0 * Math.PI * 1000.0 * idx / 48_000.0).toFloat()
+            }
+            processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+            if (block >= 20) {
+                for (i in 0 until frameSamples) {
+                    val v = stereoOut[i * 2] / 32768.0
+                    bleedSumSq += v * v
+                }
+            }
+        }
+        val outRms = kotlin.math.sqrt(bleedSumSq / (20 * frameSamples))
+        val inRms = 0.004 / kotlin.math.sqrt(2.0)
+        val gainDb = 20.0 * kotlin.math.log10(outRms / inRms)
+        assertTrue("Expected quiet bleed below -34 dBFS to stay attenuated (< 0 dB gain), got $gainDb dB", gainDb < 0.0)
     }
 }

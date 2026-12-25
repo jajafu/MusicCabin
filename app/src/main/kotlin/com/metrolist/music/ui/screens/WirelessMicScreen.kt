@@ -773,6 +773,82 @@ internal fun WirelessMicHostSection(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable { WirelessMicController.setHostFeedbackGuard(!hostState.feedbackGuardEnabled) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = micLocalizedString(R.string.wireless_mic_feedback_guard, R.string.wireless_mic_feedback_guard_zh_tw),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            if (!compact) {
+                Text(
+                    text = micLocalizedString(R.string.wireless_mic_feedback_guard_desc, R.string.wireless_mic_feedback_guard_desc_zh_tw),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (hostState.feedbackActive || hostState.feedbackNotchCount > 0) {
+                val statusText = if (hostState.feedbackGainDb <= -1f) {
+                    micLocalizedString(
+                        R.string.wireless_mic_feedback_active_cut,
+                        R.string.wireless_mic_feedback_active_cut_zh_tw,
+                        hostState.feedbackNotchCount,
+                        hostState.feedbackGainDb.roundToInt(),
+                    )
+                } else {
+                    micLocalizedString(
+                        R.string.wireless_mic_feedback_active,
+                        R.string.wireless_mic_feedback_active_zh_tw,
+                        hostState.feedbackNotchCount,
+                    )
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Switch(
+            checked = hostState.feedbackGuardEnabled,
+            onCheckedChange = { WirelessMicController.setHostFeedbackGuard(it) },
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { WirelessMicController.setHostFrequencyShift(!hostState.frequencyShiftEnabled) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = micLocalizedString(R.string.wireless_mic_freq_shift, R.string.wireless_mic_freq_shift_zh_tw),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            if (!compact) {
+                Text(
+                    text = micLocalizedString(R.string.wireless_mic_freq_shift_desc, R.string.wireless_mic_freq_shift_desc_zh_tw),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Switch(
+            checked = hostState.frequencyShiftEnabled,
+            onCheckedChange = { WirelessMicController.setHostFrequencyShift(it) },
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
             .clickable { WirelessMicController.setHostNoiseGate(!hostState.noiseGateEnabled) }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

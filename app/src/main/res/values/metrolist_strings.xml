@@ -1764,4 +1764,16 @@
     <string name="wireless_mic_error_host_timeout_zh_tw" translatable="false">與主機連線逾時中斷</string>
     <string name="wireless_mic_error_start_failed">Unable to start wireless mic service</string>
     <string name="wireless_mic_error_start_failed_zh_tw" translatable="false">無法啟動無線麥克風前景服務</string>
+    <string name="wireless_mic_feedback_guard">Auto anti-howling</string>
+    <string name="wireless_mic_feedback_guard_zh_tw" translatable="false">自動防嘯叫（動態陷波）</string>
+    <string name="wireless_mic_feedback_guard_desc">Detects howling tones and applies narrow notch filters without distorting singing</string>
+    <string name="wireless_mic_feedback_guard_desc_zh_tw" translatable="false">自動偵測尖銳回授頻率並放入窄陷波壓制，不易誤傷正常歌聲</string>
+    <string name="wireless_mic_feedback_active">Suppressing howling · %1$d notches</string>
+    <string name="wireless_mic_feedback_active_zh_tw" translatable="false">防嘯叫壓制中 · %1$d 處陷波</string>
+    <string name="wireless_mic_feedback_active_cut">Suppressing howling · %1$d notches (%2$d dB)</string>
+    <string name="wireless_mic_feedback_active_cut_zh_tw" translatable="false">防嘯叫壓制中 · %1$d 處陷波（%2$d dB）</string>
+    <string name="wireless_mic_freq_shift">Close-range anti-howling (+5 Hz shift)</string>
+    <string name="wireless_mic_freq_shift_zh_tw" translatable="false">防嘯叫加強（+5 Hz 移頻）</string>
+    <string name="wireless_mic_freq_shift_desc">Slightly shifts voice frequency to break speaker-to-phone feedback loops when phones are close</string>
+    <string name="wireless_mic_freq_shift_desc_zh_tw" translatable="false">微幅平移人聲頻譜打斷聲學正回饋，兩支手機或車內近距離外放特別有效</string>
 </resources>

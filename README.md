@@ -29,7 +29,7 @@ What this fork adds on top of Metrolist. Full version history lives in [`changel
 
 - **Wireless microphone (App-to-App LAN)**:
   - Works between two phones (including tablet-style Android car head units running the phone UI) as well as phone-to-Android TV on the same Wi-Fi or hotspot—no extra hardware or HTTPS certificates required.
-  - Host mode (Settings → Wireless microphone, Photo frame KTV / KTV 2 settings, TV sidebar, or TV frame settings) displays a QR code, LAN address, and rotatable 6-digit pairing code, accepts up to 4 simultaneous phones, mixes low-latency stereo audio with built-in vocal compression/boost, selectable KTV echo/reverb effects (Original / KTV Room / Classic Echo / Concert Hall + intensity), automatic backing music volume balance, master volume, noise gate, and per-singer volume/mute/remove controls.
+  - Host mode (Settings → Wireless microphone, Photo frame KTV / KTV 2 settings, TV sidebar, or TV frame settings) displays a QR code, LAN address, and rotatable 6-digit pairing code, accepts up to 4 simultaneous phones, mixes low-latency stereo audio with adaptive anti-howling (dynamic notch suppressor + optional +5 Hz frequency shifter), downward-expanded vocal compression/boost, selectable KTV echo/reverb effects (Original / KTV Room / Classic Echo / Concert Hall + intensity), automatic backing music volume balance, master volume, noise gate, and per-singer volume/mute/remove controls.
   - Mic mode on passenger phones discovers nearby hosts automatically on LAN (or joins via QR deep link / manual address + 6-digit code) and keeps singing active with the screen locked via a foreground microphone service.
 
 - **TV remote experience** (Google TV/Android TV):

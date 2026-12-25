@@ -4,6 +4,22 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.29
+
+### 中文
+
+- 全面強化「**無線麥克風**」近距離外放的防嘯叫與回音抑制能力（改善兩支手機或車內近距離開唱時的嘯叫與迴音累積）：
+  - **純 Kotlin 移植 KeyUp 自適應防嘯叫（`WirelessMicFeedbackGuard`）**：於壓縮與 KTV 殘響之前執行零延遲 4096 點 FFT 峰值追蹤（85 ms 視窗、10.7 ms hop），依線性成長斜率、鐘錶級相位穩定度與泛音檢查區分嘯叫與正常長音，自動以 12 組窄陷波濾波器試探（`-12 dB`）並鎖定／加深（`-24 dB`），遇強烈多重嘯叫自動退讓總增益（最多 `-9 dB`），且於主機介面即時顯示壓制中的陷波數量。
+  - **近距離防嘯叫加強（`WirelessMicFrequencyShifter`，+5 Hz 移頻）**：新增 12 極全通 Hilbert 轉換單邊帶移頻器，將人聲頻譜微幅平移 +5 Hz 打斷喇叭與麥克風之間的固定頻率聲學正回饋，在兩支手機或車內近距離外放場景下顯著提升不嘯叫餘裕；於手機／車機與 TV 主機端皆提供獨立開關（預設開啟）。
+  - **預設麥克風音量提升 2 倍＋小訊號向下擴展防嘯叫**：將主機預設「麥克風總音量」提升為 **200%**（原本 100%，上限擴充至 400%），維持發送端預設 150% 與唱歌時 `+10.9 dB` 響度補償；同時於壓縮器前新增 `-34 dBFS` 向下擴展器（靜止／漏音底噪壓低 `-22 dB`）、噪音閘門門檻調回 `-42 dBFS`、高通改為 100 Hz 並加入柔和 6.5 kHz 高頻滾降，讓正常唱歌音量明顯放大 2 倍的同時，未唱歌時的喇叭漏音不會被放大成嘯叫種子；預設 KTV 殘響強度微調為 40%；版本 code 355，無資料庫 schema 變更。
+
+### English
+
+- Strengthened **Wireless Microphone** anti-howling and close-range speaker feedback suppression for two nearby phones and in-car cabin playback:
+  - **Adaptive anti-howling notch guard (`WirelessMicFeedbackGuard`, pure-Kotlin port of KeyUp's `FeedbackGuard`)**: Runs zero-latency 4096-point FFT peak tracking (85 ms window, 10.7 ms hop) ahead of compression and KTV reverb, distinguishing howling from sustained sung notes via straight-line growth, phase stability, and harmonic checks, probing with `-12 dB` narrow notches (up to 12 notches, deepening to `-24 dB` on confirmed feedback and up to `-9 dB` automatic broadband backoff), with live active notch counts surfaced in the host UI.
+  - **Close-range anti-howling boost (`WirelessMicFrequencyShifter`, +5 Hz shift)**: Added a zero-latency 12-pole all-pass Hilbert single-sideband frequency shifter (+5 Hz) that breaks fixed-frequency acoustic feedback loops when phones and speakers sit close together; exposed with independent toggles (default ON) across Phone/Car and TV host UIs.
+  - **2× louder default microphone volume with downward-expanded bleed control**: Raised default host master microphone volume from 100% to **200%** (max widened to 400%) while keeping 150% default sender gain and +10.9 dB vocal makeup gain during singing; paired with a `-34 dBFS` downward expander (`-22 dB` idle floor) ahead of the compressor, `-42 dBFS` default noise gate, 100 Hz high-pass, gentle 6.5 kHz rolloff, and 40% default KTV intensity so singing is 2× louder out of the box without boosting quiet speaker bleed into runaway feedback; version code 355, no database schema change.
+
 ## 13.8.28
 
 ### 中文

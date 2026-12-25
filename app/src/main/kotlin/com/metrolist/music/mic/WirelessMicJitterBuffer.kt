@@ -193,7 +193,7 @@ internal class WirelessMicJitterBuffer(
         out: FloatArray,
         count: Int,
         noiseGateEnabled: Boolean = false,
-        gateThresholdDb: Float = -54f,
+        gateThresholdDb: Float = -42f,
     ): Boolean {
         var hadRealAudio = false
         synchronized(lock) {

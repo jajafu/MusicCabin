@@ -212,8 +212,10 @@ internal class WirelessMicHostEngine(
     private val micCounter = AtomicInteger(0)
     private val singers = ConcurrentHashMap<Int, SingerSlot>()
 
-    @Volatile private var masterVolume: Float = 1.0f
+    @Volatile private var masterVolume: Float = DEFAULT_MASTER_VOLUME
     @Volatile private var noiseGateEnabled: Boolean = true
+    @Volatile private var feedbackGuardEnabled: Boolean = true
+    @Volatile private var frequencyShiftEnabled: Boolean = true
     @Volatile private var ktvEffect: WirelessMicKtvEffect = WirelessMicKtvEffect.KTV_ROOM
     @Volatile private var ktvIntensity: Float = WirelessMicVocalProcessor.DEFAULT_KTV_INTENSITY
     private val vocalProcessor = WirelessMicVocalProcessor(WirelessMicConstants.TARGET_SAMPLE_RATE)
@@ -396,6 +398,8 @@ internal class WirelessMicHostEngine(
                     running = false,
                     masterVolume = masterVolume,
                     noiseGateEnabled = noiseGateEnabled,
+                    feedbackGuardEnabled = feedbackGuardEnabled,
+                    frequencyShiftEnabled = frequencyShiftEnabled,
                     ktvEffect = ktvEffect,
                     ktvIntensity = ktvIntensity,
                 ),
@@ -416,6 +420,18 @@ internal class WirelessMicHostEngine(
 
     fun setNoiseGateEnabled(enabled: Boolean) {
         noiseGateEnabled = enabled
+        publishState()
+    }
+
+    fun setFeedbackGuardEnabled(enabled: Boolean) {
+        feedbackGuardEnabled = enabled
+        vocalProcessor.configureAntiHowling(feedbackGuardEnabled, frequencyShiftEnabled)
+        publishState()
+    }
+
+    fun setFrequencyShiftEnabled(enabled: Boolean) {
+        frequencyShiftEnabled = enabled
+        vocalProcessor.configureAntiHowling(feedbackGuardEnabled, frequencyShiftEnabled)
         publishState()
     }
 
@@ -866,6 +882,7 @@ internal class WirelessMicHostEngine(
     private fun buildState(): WirelessMicHostState {
         val code = pairingCode.get()
         val hostAddr = "$advertisedIp:$actualControlPort"
+        val fbState = vocalProcessor.feedbackGuardState()
         return WirelessMicHostState(
             running = running.get(),
             hostAddress = hostAddr,
@@ -873,6 +890,11 @@ internal class WirelessMicHostEngine(
             pairingCode = code,
             masterVolume = masterVolume,
             noiseGateEnabled = noiseGateEnabled,
+            feedbackGuardEnabled = feedbackGuardEnabled,
+            frequencyShiftEnabled = frequencyShiftEnabled,
+            feedbackActive = fbState.active,
+            feedbackNotchCount = fbState.notches,
+            feedbackGainDb = fbState.gainDb,
             ktvEffect = ktvEffect,
             ktvIntensity = ktvIntensity,
             singers = singers.values
@@ -938,7 +960,8 @@ internal class WirelessMicHostEngine(
 
     companion object {
         private const val TAG = "WirelessMicHostEngine"
-        const val MAX_MASTER_VOLUME = 3.0f
+        const val DEFAULT_MASTER_VOLUME = 2.0f
+        const val MAX_MASTER_VOLUME = 4.0f
         const val MAX_SINGER_VOLUME = 2.5f
         private val pendingCleanup = AtomicReference<CountDownLatch?>(null)
 

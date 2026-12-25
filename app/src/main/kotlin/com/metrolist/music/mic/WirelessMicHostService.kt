@@ -156,6 +156,8 @@ class WirelessMicHostService : Service() {
                 val current = WirelessMicController.hostState.value
                 hostEngine.setMasterVolume(current.masterVolume)
                 hostEngine.setNoiseGateEnabled(current.noiseGateEnabled)
+                hostEngine.setFeedbackGuardEnabled(current.feedbackGuardEnabled)
+                hostEngine.setFrequencyShiftEnabled(current.frequencyShiftEnabled)
                 hostEngine.setKtvEffect(current.ktvEffect)
                 hostEngine.setKtvIntensity(current.ktvIntensity)
 

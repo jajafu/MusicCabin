@@ -295,6 +295,31 @@ internal fun LazyListScope.tvWirelessMicHostItems(
                 }
             }
             OutlinedButton(
+                onClick = { WirelessMicController.setHostFeedbackGuard(!hostState.feedbackGuardEnabled) },
+                shape = TvFrameButtonShape,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).tvFrameFocus(),
+                border = BorderStroke(
+                    if (hostState.feedbackGuardEnabled) 2.dp else 1.dp,
+                    if (hostState.feedbackGuardEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                ),
+            ) {
+                val stateWord = if (hostState.feedbackGuardEnabled) "ON" else "OFF"
+                val suffix = if (hostState.feedbackNotchCount > 0) " (${hostState.feedbackNotchCount})" else ""
+                Text("${tvLocalizedString(R.string.wireless_mic_feedback_guard, R.string.wireless_mic_feedback_guard_zh_tw)}: $stateWord$suffix")
+            }
+            OutlinedButton(
+                onClick = { WirelessMicController.setHostFrequencyShift(!hostState.frequencyShiftEnabled) },
+                shape = TvFrameButtonShape,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).tvFrameFocus(),
+                border = BorderStroke(
+                    if (hostState.frequencyShiftEnabled) 2.dp else 1.dp,
+                    if (hostState.frequencyShiftEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                ),
+            ) {
+                val stateWord = if (hostState.frequencyShiftEnabled) "ON" else "OFF"
+                Text("${tvLocalizedString(R.string.wireless_mic_freq_shift, R.string.wireless_mic_freq_shift_zh_tw)}: $stateWord")
+            }
+            OutlinedButton(
                 onClick = { WirelessMicController.setHostNoiseGate(!hostState.noiseGateEnabled) },
                 shape = TvFrameButtonShape,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).tvFrameFocus(),

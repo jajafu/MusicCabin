@@ -61,9 +61,14 @@ data class WirelessMicHostState(
     val hostAddress: String? = null,
     val qrUrl: String? = null,
     val pairingCode: String = "",
-    val masterVolume: Float = 1.0f,
+    val masterVolume: Float = WirelessMicHostEngine.DEFAULT_MASTER_VOLUME,
     val musicVolume: Float = DEFAULT_MUSIC_VOLUME,
     val noiseGateEnabled: Boolean = true,
+    val feedbackGuardEnabled: Boolean = true,
+    val frequencyShiftEnabled: Boolean = true,
+    val feedbackActive: Boolean = false,
+    val feedbackNotchCount: Int = 0,
+    val feedbackGainDb: Float = 0f,
     val ktvEffect: WirelessMicKtvEffect = WirelessMicKtvEffect.KTV_ROOM,
     val ktvIntensity: Float = WirelessMicVocalProcessor.DEFAULT_KTV_INTENSITY,
     val singers: List<ConnectedSingerState> = emptyList(),
@@ -194,6 +199,16 @@ object WirelessMicController {
     fun setHostNoiseGate(enabled: Boolean) {
         publishHostState { it.copy(noiseGateEnabled = enabled) }
         activeHostEngine?.setNoiseGateEnabled(enabled)
+    }
+
+    fun setHostFeedbackGuard(enabled: Boolean) {
+        publishHostState { it.copy(feedbackGuardEnabled = enabled) }
+        activeHostEngine?.setFeedbackGuardEnabled(enabled)
+    }
+
+    fun setHostFrequencyShift(enabled: Boolean) {
+        publishHostState { it.copy(frequencyShiftEnabled = enabled) }
+        activeHostEngine?.setFrequencyShiftEnabled(enabled)
     }
 
     fun setSingerVolume(token: Int, volume: Float) {

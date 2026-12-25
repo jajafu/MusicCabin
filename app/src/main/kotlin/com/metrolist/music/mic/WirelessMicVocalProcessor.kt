@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
  * Selectable KTV echo / reverb profiles for the host wireless microphone mixer.
  */
 enum class WirelessMicKtvEffect {
-    /** Dry vocals (still benefits from high-pass filtering and vocal loudness leveling). */
+    /** Dry vocals (still benefits from anti-howling, high-pass filtering, and vocal leveling). */
     OFF,
 
     /** Balanced KTV room reverb with subtle warm echo tail (default). */
@@ -30,17 +30,22 @@ enum class WirelessMicKtvEffect {
 }
 
 /**
- * Real-time, zero-allocation vocal loudness enhancer and stereo KTV echo/reverb processor.
+ * Real-time, zero-allocation anti-howling, vocal loudness enhancer, and stereo KTV echo/reverb processor.
  *
- * Processing chain per mono vocal sample (at [sampleRate], normally 48 kHz):
- * 1. 85 Hz 1st-order high-pass filter (removes breath/handling/car-cabin rumble).
- * 2. Gentle vocal presence shelf (~2.5 kHz) so singing cuts cleanly through backing music.
- * 3. Soft-knee vocal compressor + makeup gain (~+11 dB on typical quiet phone mic input
- *    while smoothly limiting loud belts so vocals sit alongside mastered streaming music).
- * 4. Parallel stereo KTV reverb (pre-delay + 4 damped Schroeder comb filters + 2 all-pass
+ * Processing chain per mono vocal frame (at [sampleRate], normally 48 kHz):
+ * 1. Adaptive anti-howling notch suppressor ([WirelessMicFeedbackGuard], ported from KeyUp) —
+ *    runs BEFORE dynamics/EQ/reverb so feedback loops are broken cleanly at the source.
+ * 2. Optional +5 Hz Hilbert frequency shifter ([WirelessMicFrequencyShifter]) — breaks
+ *    fixed-frequency acoustic feedback loops in close-range speaker/phone scenarios.
+ * 3. 100 Hz 1st-order high-pass filter + gentle 6.5 kHz high-frequency rolloff (cuts cabin
+ *    rumble and shrill phone-speaker squeal frequencies).
+ * 4. Gentle vocal presence shelf (~2.5 kHz, +1.3 dB) for clear singing articulation.
+ * 5. Downward expander below -34 dBFS (prevents quiet room/speaker bleed from getting amplified
+ *    into a feedback loop) + soft-knee vocal compressor + makeup gain (~+8.8 dB on singing).
+ * 6. Parallel stereo KTV reverb (pre-delay + 4 damped Schroeder comb filters + 2 all-pass
  *    diffusers per channel with stereo spread) + warm band-limited stereo echo delay line.
  *
- * All delay buffers are pre-allocated once; [processMonoToStereoPcm] allocates zero heap objects.
+ * All buffers are pre-allocated once; [processMonoToStereoPcm] allocates zero heap objects.
  */
 internal class WirelessMicVocalProcessor(
     private val sampleRate: Int = WirelessMicConstants.TARGET_SAMPLE_RATE,
@@ -117,14 +122,30 @@ internal class WirelessMicVocalProcessor(
         }
     }
 
-    // 85 Hz 1st-order high-pass filter
-    private val hpfCoeff: Float = (1.0 / (1.0 + 2.0 * PI * 85.0 / sampleRate)).toFloat()
+    // Stage 1 & 2: Anti-howling front-end (runs BEFORE compression/reverb)
+    private val feedbackGuard = WirelessMicFeedbackGuard(sampleRate.toFloat())
+    private val frequencyShifter = WirelessMicFrequencyShifter(sampleRate)
+    private val workMono = FloatArray(WirelessMicConstants.MAX_PACKET_SAMPLES)
+
+    // 100 Hz 1st-order high-pass filter (removes breath/handling/car-cabin rumble)
+    private val hpfCoeff: Float = (1.0 / (1.0 + 2.0 * PI * 100.0 / sampleRate)).toFloat()
     private var hpfPrevIn = 0f
     private var hpfPrevOut = 0f
 
-    // Vocal presence shelf (~2.5 kHz split, +2.5 dB high lift)
+    // Gentle 6.5 kHz 1st-order low-pass rolloff (tames shrill phone-speaker feedback zone)
+    private val lpfCoeff: Float = exp(-2.0 * PI * 6500.0 / sampleRate).toFloat()
+    private var lpfState = 0f
+
+    // Gentle vocal presence shelf (~2.5 kHz split, +1.3 dB lift)
     private val presenceLpCoeff: Float = exp(-2.0 * PI * 2500.0 / sampleRate).toFloat()
     private var presenceLpState = 0f
+
+    // Downward expander below -34 dBFS to prevent idle speaker leakage from getting +8.8 dB makeup boost
+    private val expAttackCoeff: Float = exp(-1.0 / (sampleRate * 0.005)).toFloat()
+    private val expReleaseCoeff: Float = exp(-1.0 / (sampleRate * 0.090)).toFloat()
+    private val expGainSmoothCoeff: Float = exp(-1.0 / (sampleRate * 0.012)).toFloat()
+    private var expEnvelope = 0f
+    private var expGain = EXPANDER_FLOOR
 
     // Soft-knee vocal compressor + makeup gain
     private val compAttackCoeff: Float = exp(-1.0 / (sampleRate * 0.004)).toFloat()
@@ -160,8 +181,8 @@ internal class WirelessMicVocalProcessor(
     // Warm band-limited stereo echo delay lines (up to 350 ms)
     private val echoDelayL = DelayLine((sampleRate * 0.35f).roundToInt())
     private val echoDelayR = DelayLine((sampleRate * 0.35f).roundToInt())
-    private val echoSendLpCoeff: Float = exp(-2.0 * PI * 3400.0 / sampleRate).toFloat()
-    private val echoSendHpCoeff: Float = (1.0 / (1.0 + 2.0 * PI * 240.0 / sampleRate)).toFloat()
+    private val echoSendLpCoeff: Float = exp(-2.0 * PI * 3200.0 / sampleRate).toFloat()
+    private val echoSendHpCoeff: Float = (1.0 / (1.0 + 2.0 * PI * 260.0 / sampleRate)).toFloat()
     private var echoSendLp = 0f
     private var echoSendHpIn = 0f
     private var echoSendHpOut = 0f
@@ -184,10 +205,22 @@ internal class WirelessMicVocalProcessor(
         activeIntensity = intensity.coerceIn(0f, 1f)
     }
 
+    fun configureAntiHowling(feedbackGuardEnabled: Boolean, frequencyShiftEnabled: Boolean) {
+        feedbackGuard.enabled = feedbackGuardEnabled
+        frequencyShifter.enabled = frequencyShiftEnabled
+    }
+
+    fun feedbackGuardState(): FeedbackGuardState = feedbackGuard.state()
+
     fun reset() {
+        feedbackGuard.reset()
+        frequencyShifter.reset()
         hpfPrevIn = 0f
         hpfPrevOut = 0f
+        lpfState = 0f
         presenceLpState = 0f
+        expEnvelope = 0f
+        expGain = EXPANDER_FLOOR
         compEnvelope = 0f
         preDelay.clear()
         combsL.forEach { it.clear() }
@@ -215,6 +248,17 @@ internal class WirelessMicVocalProcessor(
         masterVolume: Float,
         stereoOutShort: ShortArray,
     ) {
+        val count = frameSamples.coerceAtMost(workMono.size)
+        for (i in 0 until count) {
+            workMono[i] = monoInput[i]
+        }
+
+        // 1. Adaptive anti-howling notch filter (KeyUp FeedbackGuard) BEFORE dynamics/reverb
+        feedbackGuard.process(workMono, count)
+
+        // 2. +5 Hz frequency shifter to break close-range acoustic feedback loops
+        frequencyShifter.processInPlace(workMono, count)
+
         val effect = activeEffect
         val intensity = activeIntensity
         val tuning = tuningFor(effect)
@@ -230,21 +274,25 @@ internal class WirelessMicVocalProcessor(
         val oneMinusSmooth = 1f - smooth
         val runWet = effect != WirelessMicKtvEffect.OFF || currentReverbWet > 1e-4f || currentEchoWet > 1e-4f
 
-        for (i in 0 until frameSamples) {
-            val raw = monoInput[i]
+        for (i in 0 until count) {
+            val raw = workMono[i]
 
-            // 1. 85 Hz High-pass filter (remove rumble, breath thumps, DC)
+            // 3. 100 Hz High-pass filter + gentle 6.5 kHz low-pass rolloff
             val hp = flushDenormal(hpfCoeff * (hpfPrevOut + raw - hpfPrevIn))
             hpfPrevIn = raw
             hpfPrevOut = hp
 
-            // 2. Gentle vocal presence lift (+2.5 dB shelf above 2.5 kHz)
-            presenceLpState = flushDenormal(presenceLpCoeff * presenceLpState + (1f - presenceLpCoeff) * hp)
-            val highs = hp - presenceLpState
-            val voiced = hp + highs * PRESENCE_BOOST_AMOUNT
+            lpfState = flushDenormal(lpfCoeff * lpfState + (1f - lpfCoeff) * hp)
+            val bandLimited = lpfState
 
-            // 3. Soft-knee vocal compressor + makeup gain
-            val leveled = applyVocalCompressor(voiced)
+            // 4. Gentle vocal presence lift (+1.3 dB shelf around 2.5-6.5 kHz)
+            presenceLpState = flushDenormal(presenceLpCoeff * presenceLpState + (1f - presenceLpCoeff) * bandLimited)
+            val highs = bandLimited - presenceLpState
+            val voiced = bandLimited + highs * PRESENCE_BOOST_AMOUNT
+
+            // 5. Downward expander (blocks idle speaker bleed) + soft-knee vocal compressor
+            val expanded = applyDownwardExpander(voiced)
+            val leveled = applyVocalCompressor(expanded)
 
             // Smooth wet mix targets
             currentReverbWet = flushDenormal(currentReverbWet * smooth + targetReverbWet * oneMinusSmooth)
@@ -254,7 +302,7 @@ internal class WirelessMicVocalProcessor(
             var outR = leveled
 
             if (runWet) {
-                // 4a. Stereo KTV Reverb (pre-delay -> 4 parallel damped combs -> 2 all-passes)
+                // 6a. Stereo KTV Reverb (pre-delay -> 4 parallel damped combs -> 2 all-passes)
                 val reverbSend = if (effect == WirelessMicKtvEffect.OFF) 0f else leveled * REVERB_INPUT_SCALE
                 val delayedSend = preDelay.read(preDelaySamples)
                 preDelay.write(reverbSend)
@@ -272,7 +320,7 @@ internal class WirelessMicVocalProcessor(
                     revR = allPassesR[a].process(revR)
                 }
 
-                // 4b. Warm band-limited stereo KTV Echo (HPF 240 Hz + LPF 3.4 kHz on send & feedback)
+                // 6b. Warm band-limited stereo KTV Echo (HPF 260 Hz + LPF 3.2 kHz on send & feedback)
                 val echoInput = if (effect == WirelessMicKtvEffect.OFF) 0f else leveled
                 val echoHp = flushDenormal(echoSendHpCoeff * (echoSendHpOut + echoInput - echoSendHpIn))
                 echoSendHpIn = echoInput
@@ -300,6 +348,26 @@ internal class WirelessMicVocalProcessor(
         }
     }
 
+    private fun applyDownwardExpander(sample: Float): Float {
+        val absSample = abs(sample)
+        val env = if (absSample > expEnvelope) {
+            expAttackCoeff * expEnvelope + (1f - expAttackCoeff) * absSample
+        } else {
+            expReleaseCoeff * expEnvelope + (1f - expReleaseCoeff) * absSample
+        }
+        expEnvelope = flushDenormal(env)
+
+        val targetGain = if (env >= EXPANDER_THRESHOLD) {
+            1f
+        } else if (env <= 1e-6f) {
+            EXPANDER_FLOOR
+        } else {
+            (env / EXPANDER_THRESHOLD).pow(EXPANDER_SLOPE).coerceAtLeast(EXPANDER_FLOOR)
+        }
+        expGain = flushDenormal(expGainSmoothCoeff * expGain + (1f - expGainSmoothCoeff) * targetGain)
+        return sample * expGain
+    }
+
     private fun applyVocalCompressor(sample: Float): Float {
         val absSample = abs(sample)
         val env = if (absSample > compEnvelope) {
@@ -323,15 +391,18 @@ internal class WirelessMicVocalProcessor(
     }
 
     companion object {
-        const val DEFAULT_KTV_INTENSITY: Float = 0.55f
+        const val DEFAULT_KTV_INTENSITY: Float = 0.40f
 
-        private const val PRESENCE_BOOST_AMOUNT = 0.34f // ~+2.5 dB shelf above 2.5 kHz
+        private const val PRESENCE_BOOST_AMOUNT = 0.16f // ~+1.3 dB gentle presence lift (avoids 2.5-6 kHz howl spike)
+        private const val EXPANDER_THRESHOLD = 0.020f // ~-34 dBFS: passes quiet singing (-28 dBFS), suppresses speaker bleed
+        private const val EXPANDER_SLOPE = 1.5f // 2.5:1 downward expansion below threshold
+        private const val EXPANDER_FLOOR = 0.08f // ~-22 dB idle floor so small-signal loop gain stays negative even at 2x default volume
         private const val COMP_THRESHOLD = 0.125f // -18 dBFS
         private const val COMP_KNEE_START = 0.080f // ~-22 dBFS
         private const val COMP_KNEE_END = 0.200f // ~-14 dBFS
         private const val COMP_SLOPE = 0.75f // 4:1 ratio => 1 - 1/4 = 0.75
-        private const val VOCAL_MAKEUP_GAIN = 3.5f // ~+10.9 dB clean vocal lift
-        private const val REVERB_INPUT_SCALE = 0.60f
+        private const val VOCAL_MAKEUP_GAIN = 3.5f // ~+10.9 dB clean vocal lift during singing
+        private const val REVERB_INPUT_SCALE = 0.55f
 
         private val TUNING_OFF = EffectTuning(
             reverbWetMax = 0f,
@@ -345,36 +416,36 @@ internal class WirelessMicVocalProcessor(
         )
 
         private val TUNING_KTV_ROOM = EffectTuning(
-            reverbWetMax = 0.52f,
-            echoWetMax = 0.28f,
-            combFeedback = 0.78f,
-            combDamp = 0.42f,
+            reverbWetMax = 0.42f,
+            echoWetMax = 0.20f,
+            combFeedback = 0.74f,
+            combDamp = 0.46f,
             preDelayMs = 18f,
             echoLeftMs = 175f,
             echoRightMs = 205f,
-            echoFeedback = 0.24f,
+            echoFeedback = 0.20f,
         )
 
         private val TUNING_CLASSIC_ECHO = EffectTuning(
-            reverbWetMax = 0.34f,
-            echoWetMax = 0.48f,
-            combFeedback = 0.74f,
-            combDamp = 0.45f,
+            reverbWetMax = 0.30f,
+            echoWetMax = 0.42f,
+            combFeedback = 0.72f,
+            combDamp = 0.48f,
             preDelayMs = 20f,
             echoLeftMs = 210f,
             echoRightMs = 245f,
-            echoFeedback = 0.36f,
+            echoFeedback = 0.32f,
         )
 
         private val TUNING_CONCERT_HALL = EffectTuning(
-            reverbWetMax = 0.68f,
-            echoWetMax = 0.26f,
-            combFeedback = 0.85f,
-            combDamp = 0.34f,
+            reverbWetMax = 0.58f,
+            echoWetMax = 0.22f,
+            combFeedback = 0.82f,
+            combDamp = 0.38f,
             preDelayMs = 28f,
             echoLeftMs = 235f,
             echoRightMs = 275f,
-            echoFeedback = 0.26f,
+            echoFeedback = 0.22f,
         )
 
         private fun tuningFor(effect: WirelessMicKtvEffect): EffectTuning = when (effect) {
