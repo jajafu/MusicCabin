@@ -11,12 +11,64 @@ class VoiceArtistQueryTest {
         assertEquals("周杰倫", cleanVoiceArtistQuery("周杰倫歌"))
         assertEquals("周杰倫", cleanVoiceArtistQuery("周杰倫的歌曲"))
         assertEquals("周杰倫", cleanVoiceArtistQuery("周杰倫的音樂"))
+        assertEquals("周杰伦", cleanVoiceArtistQuery("周杰伦的音乐"))
         assertEquals("周杰倫", cleanVoiceArtistQuery("  周杰倫  "))
+    }
+
+    @Test
+    fun `preserves two-character artist names ending with 歌 without double stripping`() {
+        assertEquals("胡歌", cleanVoiceArtistQuery("胡歌"))
+        assertEquals("胡歌", cleanVoiceArtistQuery("胡歌的歌"))
+        assertEquals("胡歌", cleanVoiceArtistQuery("胡歌的歌曲"))
     }
 
     @Test
     fun `single character name is kept as is`() {
         assertEquals("歌", cleanVoiceArtistQuery("歌"))
+    }
+
+    @Test
+    fun `shouldBuildVoiceRadio keeps multi-song matched artist queues instead of replacing with radio`() {
+        org.junit.Assert.assertFalse(
+            shouldBuildVoiceRadio(
+                firstIsOnline = true,
+                artistMode = true,
+                artistMatched = true,
+                candidateCount = 5,
+            ),
+        )
+        org.junit.Assert.assertTrue(
+            shouldBuildVoiceRadio(
+                firstIsOnline = true,
+                artistMode = true,
+                artistMatched = true,
+                candidateCount = 1,
+            ),
+        )
+        org.junit.Assert.assertTrue(
+            shouldBuildVoiceRadio(
+                firstIsOnline = true,
+                artistMode = true,
+                artistMatched = false,
+                candidateCount = 5,
+            ),
+        )
+        org.junit.Assert.assertTrue(
+            shouldBuildVoiceRadio(
+                firstIsOnline = true,
+                artistMode = false,
+                artistMatched = true,
+                candidateCount = 5,
+            ),
+        )
+        org.junit.Assert.assertFalse(
+            shouldBuildVoiceRadio(
+                firstIsOnline = false,
+                artistMode = false,
+                artistMatched = true,
+                candidateCount = 5,
+            ),
+        )
     }
 
     @Test

@@ -267,6 +267,7 @@ class MainActivity : ComponentActivity() {
                 if (service is MusicBinder) {
                     playerConnection = PlayerConnection(this@MainActivity, service, database, lifecycleScope)
                     playerConnectionSnapshot = playerConnection
+                    service.service.onAppForegrounded()
                 }
             }
 
@@ -305,7 +306,9 @@ class MainActivity : ComponentActivity() {
         // running can trigger "did not then call startForeground" on some Android 9 devices
         // when the framework expects a fresh foreground promotion for that start request.
         if (!MusicService.isRunning) {
-            val serviceIntent = Intent(this, MusicService::class.java)
+            val serviceIntent = Intent(this, MusicService::class.java).apply {
+                putExtra(MusicService.EXTRA_STARTED_FROM_UI, true)
+            }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     ContextCompat.startForegroundService(this, serviceIntent)
@@ -329,6 +332,8 @@ class MainActivity : ComponentActivity() {
                 BIND_AUTO_CREATE,
             )
             isServiceBound = true
+        } else {
+            playerConnection?.service?.onAppForegrounded()
         }
     }
 

@@ -29,8 +29,8 @@ call the MusicCabin music app. No screen, no login, no special permission needed
 | `command`       | Effect                                                                 |
 |-----------------|------------------------------------------------------------------------|
 | `play_query`    | Play by song name. Searches online first, then the local library.      |
-| `play_artist`   | Play by artist name only. Keeps only songs whose artist matches (exact matches first) and reports which song was played. If nothing matches, plays the closest match and says so (`artist_matched=false`). |
-| `play_liked`    | Play the favorites list from the newest liked song.                    |
+| `play_artist`   | Play by artist name only. Keeps only songs whose artist matches (exact matches first), queues those matched songs directly when multiple match, and reports which song was played. If nothing matches, plays the closest match and says so (`artist_matched=false`). |
+| `play_liked`    | Play the favorites list (following custom order when set, otherwise from the newest liked song). |
 | `play`          | Resume playback. If the queue is empty, plays the favorites list; if that is empty too, returns `no_song` asking for a song first. |
 | `pause`         | Pause playback.                                                        |
 | `stop`          | Stop playback (sound stops, queue is kept, `play` resumes).            |
@@ -111,11 +111,11 @@ Settings → Privacy → Voice control:
 | Switch | Default | Gates these commands                          |
 |--------|---------|-----------------------------------------------|
 | Allow external playback control | ON  | All except `like` / `unlike` |
-| Allow external favorite edits   | OFF | `like`, `unlike`             |
+| Allow external favorite edits   | ON  | `like`, `unlike`             |
 
 If the matching switch is off, the call returns `denied` and nothing happens.
-Before enabling favorite edits, the app warns the user that **any** app on
-the phone will then be able to change likes.
+When re-enabling favorite edits after turning it off, the app warns the user
+that **any** app on the phone will then be able to change likes.
 
 ## 7. Kotlin example
 

@@ -42,6 +42,7 @@ class TvActivity : ComponentActivity() {
             if (binder is MusicService.MusicBinder) {
                 playerConnection?.dispose()
                 playerConnection = PlayerConnection(this@TvActivity, binder, database, lifecycleScope)
+                binder.service.onAppForegrounded()
             }
         }
 
@@ -69,7 +70,10 @@ class TvActivity : ComponentActivity() {
         if (!isAndroidTv(this)) return
         if (!MusicService.isRunning) {
             runCatching {
-                ContextCompat.startForegroundService(this, Intent(this, MusicService::class.java))
+                val serviceIntent = Intent(this, MusicService::class.java).apply {
+                    putExtra(MusicService.EXTRA_STARTED_FROM_UI, true)
+                }
+                ContextCompat.startForegroundService(this, serviceIntent)
             }.onFailure { Timber.w(it, "Unable to start TV playback service") }
         }
         if (!serviceBound) {
@@ -78,6 +82,8 @@ class TvActivity : ComponentActivity() {
                 serviceConnection,
                 Context.BIND_AUTO_CREATE,
             )
+        } else {
+            playerConnection?.service?.onAppForegrounded()
         }
     }
 

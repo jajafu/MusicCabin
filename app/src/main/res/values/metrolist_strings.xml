@@ -1586,6 +1586,12 @@
     <string name="voice_result_already_unliked_zh_tw" translatable="false">本來就沒收藏：%1$s</string>
     <string name="voice_result_repeat">Repeat mode: %1$s</string>
     <string name="voice_result_repeat_zh_tw" translatable="false">循環模式：%1$s</string>
+    <string name="voice_repeat_mode_off">Off</string>
+    <string name="voice_repeat_mode_off_zh_tw" translatable="false">關閉</string>
+    <string name="voice_repeat_mode_all">Repeat all</string>
+    <string name="voice_repeat_mode_all_zh_tw" translatable="false">全部循環</string>
+    <string name="voice_repeat_mode_one">Repeat one</string>
+    <string name="voice_repeat_mode_one_zh_tw" translatable="false">單曲循環</string>
     <string name="voice_result_volume">Volume: %1$d%%</string>
     <string name="voice_result_volume_zh_tw" translatable="false">音量：%1$d%%</string>
     <string name="voice_result_volume_invalid">Please say a volume between 0 and 100</string>

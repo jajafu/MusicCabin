@@ -86,35 +86,45 @@ object VoiceControl {
  */
 @Composable
 fun voiceLocalizedString(@StringRes english: Int, @StringRes chinese: Int, vararg args: Any): String {
-    val id = if (LocalConfiguration.current.locales[0].language == "zh") chinese else english
+    val locales = LocalConfiguration.current.locales
+    val id = if (!locales.isEmpty && locales[0]?.language == "zh") chinese else english
     return if (args.isEmpty()) stringResource(id) else stringResource(id, *args)
 }
 
 fun voiceLocalizedString(context: Context, @StringRes english: Int, @StringRes chinese: Int, vararg args: Any): String {
-    val id = if (context.resources.configuration.locales[0].language == "zh") chinese else english
+    val locales = context.resources.configuration.locales
+    val id = if (!locales.isEmpty && locales[0]?.language == "zh") chinese else english
     return if (args.isEmpty()) context.getString(id) else context.getString(id, *args)
 }
+
+/**
+ * Formats a song for spoken voice feedback: "title - artist" when both are known,
+ * otherwise just the title.
+ */
+internal fun formatVoiceSpokenSong(title: String, artist: String): String =
+    if (artist.isBlank() || title.isBlank()) title else "$title - $artist"
 
 /**
  * Turns the volume target a voice assistant forwards in `query` into a
  * 0..1 fraction. Accepts whole numbers 0–100 as percent ("80" → 0.8),
  * decimals 0–1 as a fraction ("0.8" → 0.8), plus the spoken words
- * 最大/max (100%) and 靜音/mute (0%). Everything else — including mixed
+ * 最大/max (100%) and 靜音/静音/mute (0%). Everything else — including mixed
  * forms like "1.5" or "80.5" that the docs declare invalid — returns null
  * so the caller answers with the "say a volume between 0 and 100" hint.
  */
 internal fun parseVoiceVolume(raw: String): Float? {
-    val text = raw.trim().trimEnd('%').trim()
+    val text = raw.trim().trimEnd('%', '％').trim()
     if (text.isEmpty()) return null
     when (text.lowercase()) {
         "max", "最大" -> return 1f
-        "mute", "靜音" -> return 0f
+        "mute", "靜音", "静音" -> return 0f
     }
     val value = text.toFloatOrNull() ?: return null
     if (!value.isFinite()) return null
-    return if (text.contains('.')) {
-        if (value in 0f..1f) value else null
+    val fraction = if (text.contains('.')) {
+        if (value in 0f..1f) value else return null
     } else {
-        if (value in 0f..100f) value / 100f else null
+        if (value in 0f..100f) value / 100f else return null
     }
+    return if (fraction == 0f) 0f else fraction
 }

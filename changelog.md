@@ -4,6 +4,34 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.26
+
+### 中文
+
+- 修復 Android 15／16 在沒有前景播放服務的冷啟動狀態下收到 `VOICE_CONTROL` 語音控制廣播時，`MusicService.onCreate()` 立刻呼叫 `startForeground()` 觸發 `ForegroundServiceStartNotAllowedException` 並中止服務導致回傳 `error` 的問題：改為背景繫結冷啟動遭系統拒絕升前景時繼續完成播放器與 `MediaSession` 初始化、於播放緩衝／啟動期間遭拒時保留播放而不中途停播，並在後續開啟 App 介面繫結服務時自動補升前景；版本 code 352，無資料庫 schema 變更。
+- 全面修正語音控制流程與邊界問題：
+  - `play_liked`（與空佇列時 `play`）改依自訂／最新收藏順序起播，並改傳單一清單項目避免大型喜愛清單觸發 Binder 上限。
+  - `applyMediaItemsAndPlay` 改為等待 `onSetMediaItems` 將新佇列套用至播放器後再 `prepare()`／`play()`，避免冷啟動空佇列提早進 `STATE_ENDED` 被系統終止或暫停中的舊歌短暫出聲。
+  - 新增冷啟動還原保護（`ColdStartRestoreGuard`），避免背景延遲還原舊佇列或 `playerState` 覆寫剛下達的語音點歌、播放進度與音量，並防止僅查歌／調音量時誤觸發「開啟時自動播放」；冷啟動時 `now_playing`／`next`／`previous`／`like`／`unlike` 也會先等待佇列還原。
+  - `like`／`unlike` 改走同步提交資料庫的 `SET_LIKED` 自訂指令，消除非同步假成功、切歌競態與 Podcast 單集狀態誤判；另修復背景冷啟動收藏歌曲且開啟「收藏時自動下載」時，啟動 `ExoDownloadService` 觸發 `ForegroundServiceStartNotAllowedException` 導致 App 閃退的問題。
+  - 修正 `cleanVoiceArtistQuery` 誤砍「胡歌的歌」成「胡」、`play_artist` 多首命中時保留同歌手佇列而非換成混合電台、將線上歌曲寫庫移至 `Dispatchers.IO` 單筆交易、釋放逾時的 `MediaController` future、統一各指令「歌名 - 歌手」語音播報格式與循環模式雙語字串、支援全形 `％` 與簡體「静音」，並同步更新語音控制文件中「允許外部修改收藏」預設開啟之說明。
+- 修復 Android 10 車機（如 UIS7862／FYT）背景播放音樂同時搭配導航與測速照相語音播報時，偶發音量卡在降音（Ducking）狀態無法自動恢復或被系統雙重降音的問題：
+  - 於 `PlaybackAudioFocusState` 區分完整焦點（`hasFullAudioFocus`）與降音狀態（`isDucked`），讓使用者手動播放／切歌或切回前景播放時可重新向系統請求 `AUDIOFOCUS_GAIN` 恢復全音量，同時為自動切下一首保留 15 秒寬限時間避免搶斷進行中的導航語音。
+  - 新增 18 秒 Duck 逾時防呆 Watchdog，若系統漏送 `AUDIOFOCUS_GAIN` 且播放器仍在播放，會自動重新請求焦點恢復音量；並於 `AudioFocusRequest` 設定 `setWillPauseWhenDucked(true)` 避免 Android 8+ 系統層與 App 軟體降音疊加造成雙重降音或舊音軌增益卡死，同時補齊焦點狀態轉移與有效音量診斷日誌。
+
+### English
+
+- Fixed cold-start `VOICE_CONTROL` broadcasts failing with `error` on Android 15/16 when no foreground playback service is running: `MusicService.onCreate()` no longer aborts and stops itself when `startForeground()` throws `ForegroundServiceStartNotAllowedException` during a background bind, `handleForegroundServiceStartNotAllowed()` keeps actively buffering/starting playback alive instead of pausing and stopping the service, and binding from the app UI promotes the running service to foreground once visible; version code 352, no database schema change.
+- Fixed voice control reliability and edge-case bugs across receiver, session, and service:
+  - Aligned `play_liked` (and empty-queue `play`) with custom/newest-first liked ordering and sent a single playlist node item over Binder to avoid `TransactionTooLargeException` on large favorites libraries.
+  - Updated `applyMediaItemsAndPlay` to wait for `onSetMediaItems` to apply the resolved timeline before calling `prepare()`/`play()`, preventing empty cold-start `STATE_ENDED` teardown and brief playback of paused prior tracks.
+  - Added `ColdStartRestoreGuard` so delayed persisted queue/state restores never overwrite cold-start voice song requests, playback position, or volume changes, and background voice queries do not trigger launch auto-play; `now_playing`/`next`/`previous`/`like`/`unlike` now also wait for cold-start queue restoration.
+  - Replaced fire-and-forget `toggleLike` in voice `like`/`unlike` with a synchronous `SET_LIKED` custom session command keyed by `mediaId`, preventing false positives, track-change races, and podcast episode mismatches, and fixed a background cold-start crash where auto-download on like started `ExoDownloadService` and triggered `ForegroundServiceStartNotAllowedException`.
+  - Fixed `cleanVoiceArtistQuery` double-stripping artist names ending in `歌` (e.g. `胡歌的歌`), kept multi-song matched `play_artist` queues instead of replacing them with mixed-artist radio, moved online song DB inserts onto `Dispatchers.IO` in a single transaction, released timed-out `MediaController` futures, unified spoken `"title - artist"` formatting and bilingual repeat mode names, added full-width `％` / Simplified `静音` volume parsing, and updated voice control docs to reflect `Allow external favorite edits` defaulting to ON.
+- Fixed background music occasionally getting stuck at ducked volume or double-ducked on Android 10 head units (e.g., UIS7862/FYT) when overlapping navigation and speed-camera voice prompts drop `AUDIOFOCUS_GAIN`:
+  - Distinguished `hasFullAudioFocus` and `isDucked` in `PlaybackAudioFocusState` so manual play/skip actions and returning to the foreground while playing actively re-request `AUDIOFOCUS_GAIN` to restore full volume, while automatic track transitions respect a 15-second grace period to avoid interrupting active navigation prompts.
+  - Added an 18-second cancellable duck watchdog that automatically re-requests `AUDIOFOCUS_GAIN` when playback remains stuck in `DUCKED`, enabled `setWillPauseWhenDucked(true)` on `AudioFocusRequest` so Android 8+ framework `VolumeShaper` ducking does not stack onto explicit 0.2x software ducking, and added concise `Timber` diagnostics for focus state transitions and effective volume.
+
 ## 13.8.25
 
 ### 中文

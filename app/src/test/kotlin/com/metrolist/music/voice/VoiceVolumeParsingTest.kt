@@ -36,6 +36,7 @@ class VoiceVolumeParsingTest {
     @Test
     fun `percent sign and surrounding whitespace are ignored`() {
         assertEquals(0.8f, parseVoiceVolume("80%"))
+        assertEquals(0.8f, parseVoiceVolume("80％"))
         assertEquals(0.8f, parseVoiceVolume(" 80 "))
         assertEquals(0.8f, parseVoiceVolume("0.8%"))
     }
@@ -45,7 +46,23 @@ class VoiceVolumeParsingTest {
         assertEquals(1.0f, parseVoiceVolume("最大"))
         assertEquals(1.0f, parseVoiceVolume("MAX"))
         assertEquals(0.0f, parseVoiceVolume("靜音"))
+        assertEquals(0.0f, parseVoiceVolume("静音"))
         assertEquals(0.0f, parseVoiceVolume("mute"))
+    }
+
+    @Test
+    fun `negative zero normalizes to positive zero`() {
+        val parsed = parseVoiceVolume("-0")
+        assertEquals(0.0f, parsed)
+        assertEquals(java.lang.Float.floatToRawIntBits(0.0f), java.lang.Float.floatToRawIntBits(parsed!!))
+    }
+
+    @Test
+    fun `formatVoiceSpokenSong combines title and artist only when both are present`() {
+        assertEquals("夜曲 - 周杰倫", formatVoiceSpokenSong("夜曲", "周杰倫"))
+        assertEquals("夜曲", formatVoiceSpokenSong("夜曲", ""))
+        assertEquals("夜曲", formatVoiceSpokenSong("夜曲", "   "))
+        assertEquals("", formatVoiceSpokenSong("", "周杰倫"))
     }
 
     @Test

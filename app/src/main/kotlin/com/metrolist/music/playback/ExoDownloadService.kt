@@ -19,7 +19,9 @@ import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.scheduler.PlatformScheduler
 import androidx.media3.exoplayer.scheduler.Scheduler
 import com.metrolist.music.R
+import com.metrolist.music.utils.ForegroundServiceStartExceptionCompat
 import dagger.hilt.android.AndroidEntryPoint
+import timber.log.Timber
 import javax.inject.Inject
 
 
@@ -40,7 +42,17 @@ class ExoDownloadService : DownloadService(
                 downloadManager.removeDownload(download.request.id)
             }
         }
-        return super.onStartCommand(intent, flags, startId)
+        return try {
+            super.onStartCommand(intent, flags, startId)
+        } catch (e: IllegalStateException) {
+            if (ForegroundServiceStartExceptionCompat.isStartNotAllowed(e)) {
+                Timber.w(e, "ExoDownloadService foreground start denied from background; stopping service")
+                stopSelf()
+                START_NOT_STICKY
+            } else {
+                throw e
+            }
+        }
     }
 
     override fun getDownloadManager() = downloadUtil.downloadManager

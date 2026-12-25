@@ -289,19 +289,32 @@ internal fun orderSearchMetadata(
  * 放這裡（而不是 Receiver 裡）是為了能寫單元測試。
  */
 internal fun cleanVoiceArtistQuery(query: String): String {
-    var name = query.trim()
-    for (suffix in listOf("的歌曲", "的音樂", "的歌", "歌曲", "音樂")) {
+    val name = query.trim()
+    for (suffix in listOf("的歌曲", "的音樂", "的音乐", "的歌", "歌曲", "音樂", "音乐")) {
         if (name.endsWith(suffix) && name.length > suffix.length) {
-            name = name.removeSuffix(suffix).trim()
-            break
+            return name.removeSuffix(suffix).trim()
         }
     }
-    // 「周杰倫歌」這種少一個「的」的口語也要吃；名字本來就只有一個字時不動。
-    if (name.endsWith("歌") && name.length > 1) {
-        name = name.removeSuffix("歌").trim()
+    // 「周杰倫歌」這種少一個「的」的口語也要吃；但像「胡歌」這類兩字且以「歌」結尾的
+    // 歌手名不該被砍成單字，因此只在長度大於 2 且未曾去過前綴尾詞時才去掉尾字「歌」。
+    if (name.endsWith("歌") && name.length > 2) {
+        return name.removeSuffix("歌").trim()
     }
     return name
 }
+
+/**
+ * Decides whether a voice play request should seed a YouTube radio queue or
+ * keep the pre-filtered candidate list as the queue. When `play_artist` finds
+ * multiple songs matching the requested artist, keep those matched songs
+ * instead of replacing them with a mixed-artist radio queue.
+ */
+internal fun shouldBuildVoiceRadio(
+    firstIsOnline: Boolean,
+    artistMode: Boolean,
+    artistMatched: Boolean,
+    candidateCount: Int,
+): Boolean = firstIsOnline && !(artistMode && artistMatched && candidateCount > 1)
 
 /**
  * 從一首歌的歌手名單裡，找出跟 [needle] 對上的那一位。

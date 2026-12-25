@@ -30,6 +30,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.datastore.preferences.core.Preferences
@@ -225,6 +226,7 @@ import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.utils.CoilBitmapLoader
 import com.metrolist.music.utils.ForegroundServiceStartExceptionCompat
+import com.metrolist.music.utils.ForegroundStartResult
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.ScrobbleManager
 import com.metrolist.music.utils.SyncUtils
@@ -333,7 +335,8 @@ class MusicService :
 
     private lateinit var audioManager: AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
-    private val audioFocusState = PlaybackAudioFocusState()
+    private val audioFocusState = PlaybackAudioFocusState(nowMsProvider = SystemClock::elapsedRealtime)
+    private var duckFocusWatchdog: DuckFocusWatchdog? = null
     private var reentrantFocusGain = false
     private var wasPlayingBeforeVolumeMute = false
     private var isPausedByVolumeMute = false
@@ -538,6 +541,9 @@ class MusicService :
     @Volatile
     private var latestMediaNotification: Notification? = null
 
+    @Volatile
+    private var isForegroundPromoted: Boolean = false
+
     private var scrobbleManager: ScrobbleManager? = null
 
     val automixItems = MutableStateFlow<List<MediaItem>>(emptyList())
@@ -563,6 +569,7 @@ class MusicService :
 
     // Coordinates one-shot background auto-play triggered by boot broadcasts.
     private val bootAutoPlayController = BootAutoPlayController()
+    private val coldStartRestoreGuard = ColdStartRestoreGuard()
     private var bootAutoPlayJob: Job? = null
     @Volatile
     private var cachedAutoplay = true
@@ -804,12 +811,15 @@ class MusicService :
 
         playerInitialized.value = false
 
-        // Call startForeground() as early as possible to satisfy the
+        // Attempt startForeground() as early as possible to satisfy the
         // 5-second timeout imposed by Context.startForegroundService().
         // On some OEMs (e.g. MIUI), even a DataStore read can be slow
-        // enough to miss the window, so we promote before any I/O.
+        // enough to miss the window, so we promote before any I/O when allowed.
+        // If cold-started via bindService() from the background (e.g. VOICE_CONTROL
+        // or MediaBrowser), Android 12+ denies foreground promotion here; continue
+        // initializing so bound clients receive a working MediaSession.
         ensureForegroundChannelExists()
-        if (!ensureStartedAsForegroundOrStop()) {
+        if (ForegroundServiceStartExceptionCompat.shouldAbortOnCreate(tryPromoteForegroundOnCreate())) {
             return
         }
 
@@ -1522,18 +1532,24 @@ class MusicService :
                             // Wait briefly for App.initializeSettings() so cold-boot stream
                             // resolution has YouTube cookie, visitorData, and proxy applied.
                             App.awaitInitialSettings()
-                            if (isActive) {
+                            if (isActive &&
+                                coldStartRestoreGuard.shouldRestorePersistedQueue(player.mediaItemCount)
+                            ) {
                                 val autoPlayForBoot =
                                     autoPlayOnBoot && bootAutoPlayController.consumeForQueueRestore()
+                                val shouldAutoPlayOnLaunch =
+                                    coldStartRestoreGuard.shouldAutoPlayOnLaunch(autoPlayOnLaunch)
                                 playQueue(
                                     queue = restoredQueue,
-                                    playWhenReady = autoPlayOnLaunch || autoPlayForBoot,
+                                    playWhenReady = shouldAutoPlayOnLaunch || autoPlayForBoot,
                                     onInitialLoadFinished = {
+                                        coldStartRestoreGuard.onRestoredQueueApplied()
                                         bootAutoPlayController.onQueueRestoreCompleted()
                                         if (autoPlayForBoot) {
                                             stopIdleBootServiceIfNeeded()
                                         }
                                     },
+                                    fromPersistedRestore = true,
                                 )
                             } else {
                                 bootAutoPlayController.onQueueRestoreCompleted()
@@ -1588,9 +1604,13 @@ class MusicService :
                         // Don't restore repeat/shuffle from playerState as they are already set from DataStore (source of truth)
                         // player.repeatMode = playerState.repeatMode
                         // player.shuffleModeEnabled = playerState.shuffleModeEnabled
-                        playerVolume.value = playerState.volume
+                        if (coldStartRestoreGuard.shouldRestorePlayerStateVolume()) {
+                            playerVolume.value = playerState.volume
+                        }
 
-                        if (playerState.currentMediaItemIndex < player.mediaItemCount) {
+                        if (coldStartRestoreGuard.shouldRestorePlayerStatePosition() &&
+                            playerState.currentMediaItemIndex < player.mediaItemCount
+                        ) {
                             player.seekTo(playerState.currentMediaItemIndex, playerState.currentPosition)
                         }
                     }
@@ -1720,6 +1740,17 @@ class MusicService :
     }
 
     private fun setupAudioFocusRequest() {
+        duckFocusWatchdog =
+            DuckFocusWatchdog(
+                scope = scope,
+                timeoutMs = PlaybackAudioFocusState.DEFAULT_DUCK_WATCHDOG_TIMEOUT_MS,
+                onTimeout = ::onDuckWatchdogTimeout,
+            )
+        // Explicitly opt out of Android 8+ PlaybackActivityMonitor automatic VolumeShaper ducking
+        // via setWillPauseWhenDucked(true) so the framework always delivers
+        // AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK instead of stacking a second system attenuation on
+        // top of our 0.2f software duck (which causes near-silence or stuck AudioTrack gain on
+        // Android 8-10 car head units). Music keeps playing ducked at DUCK_VOLUME_MULTIPLIER.
         audioFocusRequest =
             AudioFocusRequest
                 .Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -1729,20 +1760,55 @@ class MusicService :
                         .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build(),
-                ).setOnAudioFocusChangeListener { focusChange ->
-                    handleAudioFocusChange(focusChange)
-                }.setAcceptsDelayedFocusGain(true)
+                ).setOnAudioFocusChangeListener(
+                    { focusChange -> handleAudioFocusChange(focusChange) },
+                    Handler(Looper.getMainLooper()),
+                ).setWillPauseWhenDucked(true)
+                .setAcceptsDelayedFocusGain(true)
                 .build()
     }
 
+    private fun onDuckWatchdogTimeout() {
+        if (!audioFocusState.isDucked) return
+        val isPlaying = ::player.isInitialized && player.isPlaying
+        if (!isPlaying) {
+            Timber.tag(TAG).i(
+                "AudioFocus duck watchdog elapsed after %dms while not playing; mode=%s effectiveVolume=%.3f",
+                PlaybackAudioFocusState.DEFAULT_DUCK_WATCHDOG_TIMEOUT_MS,
+                audioFocusState.mode,
+                currentEffectiveVolume(),
+            )
+            return
+        }
+        Timber.tag(TAG).i(
+            "AudioFocus duck watchdog triggered after %dms while playing; attempting recovery from %s (effectiveVolume=%.3f)",
+            PlaybackAudioFocusState.DEFAULT_DUCK_WATCHDOG_TIMEOUT_MS,
+            audioFocusState.mode,
+            currentEffectiveVolume(),
+        )
+        requestAudioFocus(forceRecoverFromDuck = true, reason = "duck_watchdog")
+    }
+
     private fun handleAudioFocusChange(focusChange: Int) {
+        val previousMode = audioFocusState.mode
         when (focusChange) {
             AudioManager.AUDIOFOCUS_GAIN,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
             -> {
+                duckFocusWatchdog?.cancel()
                 val shouldResumePlayback = audioFocusState.onFocusGain()
-                applyAudioFocusVolume()
+                val effectiveVolume = applyAudioFocusVolume()
+                if (previousMode != audioFocusState.mode) {
+                    Timber.tag(TAG).i(
+                        "AudioFocus change=%s mode=%s->%s effectiveVolume=%.3f resume=%s",
+                        audioFocusChangeName(focusChange),
+                        previousMode,
+                        audioFocusState.mode,
+                        effectiveVolume,
+                        shouldResumePlayback,
+                    )
+                }
 
                 if (shouldResumePlayback && !player.isPlaying && !reentrantFocusGain) {
                     reentrantFocusGain = true
@@ -1762,67 +1828,165 @@ class MusicService :
             }
 
             AudioManager.AUDIOFOCUS_LOSS -> {
+                duckFocusWatchdog?.cancel()
                 if (player.isPlaying) {
                     player.pause()
                 }
                 audioFocusState.onPermanentLoss()
-                applyAudioFocusVolume()
+                val effectiveVolume = applyAudioFocusVolume()
+                if (previousMode != audioFocusState.mode) {
+                    Timber.tag(TAG).i(
+                        "AudioFocus change=%s mode=%s->%s effectiveVolume=%.3f",
+                        audioFocusChangeName(focusChange),
+                        previousMode,
+                        audioFocusState.mode,
+                        effectiveVolume,
+                    )
+                }
                 abandonAudioFocus()
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                duckFocusWatchdog?.cancel()
                 val wasPlaying = player.isPlaying
                 audioFocusState.onTransientLoss(wasPlaying)
                 if (wasPlaying) {
                     player.pause()
                 }
-                applyAudioFocusVolume()
+                val effectiveVolume = applyAudioFocusVolume()
+                if (previousMode != audioFocusState.mode) {
+                    Timber.tag(TAG).i(
+                        "AudioFocus change=%s mode=%s->%s effectiveVolume=%.3f wasPlaying=%s",
+                        audioFocusChangeName(focusChange),
+                        previousMode,
+                        audioFocusState.mode,
+                        effectiveVolume,
+                        wasPlaying,
+                    )
+                }
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 audioFocusState.onDuck()
-                applyAudioFocusVolume()
+                val effectiveVolume = applyAudioFocusVolume()
+                duckFocusWatchdog?.start()
+                Timber.tag(TAG).i(
+                    "AudioFocus change=%s mode=%s->%s effectiveVolume=%.3f watchdogMs=%d",
+                    audioFocusChangeName(focusChange),
+                    previousMode,
+                    audioFocusState.mode,
+                    effectiveVolume,
+                    PlaybackAudioFocusState.DEFAULT_DUCK_WATCHDOG_TIMEOUT_MS,
+                )
             }
         }
     }
 
-    private fun requestAudioFocus(): Boolean {
-        if (audioFocusState.canPlayAudio) return true
+    private fun requestAudioFocus(
+        forceRecoverFromDuck: Boolean = false,
+        reason: String = "playback",
+    ): Boolean {
+        if (audioFocusState.hasFullAudioFocus) return true
+        if (audioFocusState.isDucked && !audioFocusState.shouldRecoverFromDuck(force = forceRecoverFromDuck)) {
+            return true
+        }
 
+        val previousMode = audioFocusState.mode
         audioFocusRequest?.let { request ->
             val result = audioManager.requestAudioFocus(request)
             return when (result) {
                 AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                    duckFocusWatchdog?.cancel()
                     audioFocusState.onFocusRequestGranted()
-                    applyAudioFocusVolume()
+                    val effectiveVolume = applyAudioFocusVolume()
+                    if (previousMode != audioFocusState.mode) {
+                        Timber.tag(TAG).i(
+                            "AudioFocus request(%s) result=GRANTED mode=%s->%s effectiveVolume=%.3f",
+                            reason,
+                            previousMode,
+                            audioFocusState.mode,
+                            effectiveVolume,
+                        )
+                    }
                     true
                 }
 
                 AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-                    Timber.tag(TAG).d("Audio focus request delayed")
-                    false
+                    Timber.tag(TAG).i(
+                        "AudioFocus request(%s) result=DELAYED mode=%s effectiveVolume=%.3f",
+                        reason,
+                        audioFocusState.mode,
+                        currentEffectiveVolume(),
+                    )
+                    audioFocusState.canPlayAudio
                 }
 
                 else -> {
-                    Timber.tag(TAG).w("Audio focus request failed: $result")
-                    false
+                    Timber.tag(TAG).w(
+                        "AudioFocus request(%s) result=FAILED(%d) mode=%s effectiveVolume=%.3f",
+                        reason,
+                        result,
+                        audioFocusState.mode,
+                        currentEffectiveVolume(),
+                    )
+                    audioFocusState.canPlayAudio
                 }
             }
         }
-        return false
+        return audioFocusState.canPlayAudio
     }
 
     private fun abandonAudioFocus() {
+        duckFocusWatchdog?.cancel()
+        val previousMode = audioFocusState.mode
         audioFocusRequest?.let { request ->
             audioManager.abandonAudioFocusRequest(request)
         }
         audioFocusState.onAbandoned()
-        applyAudioFocusVolume()
+        val effectiveVolume = applyAudioFocusVolume()
+        if (previousMode != audioFocusState.mode) {
+            Timber.tag(TAG).i(
+                "AudioFocus abandoned mode=%s->%s effectiveVolume=%.3f",
+                previousMode,
+                audioFocusState.mode,
+                effectiveVolume,
+            )
+        }
     }
 
-    private fun applyAudioFocusVolume() {
+    private fun applyAudioFocusVolume(): Float {
         audioFocusVolumeMultiplier.value = audioFocusState.volumeMultiplier
         applyEffectiveVolume()
+        return currentEffectiveVolume()
+    }
+
+    private fun currentEffectiveVolume(): Float =
+        when {
+            ::player.isInitialized -> player.volume
+            ::playerVolume.isInitialized -> calculateEffectiveVolume()
+            else -> audioFocusVolumeMultiplier.value
+        }
+
+    private fun audioFocusChangeName(focusChange: Int): String =
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> "GAIN"
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT -> "GAIN_TRANSIENT"
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK -> "GAIN_TRANSIENT_MAY_DUCK"
+            AudioManager.AUDIOFOCUS_LOSS -> "LOSS"
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "LOSS_TRANSIENT"
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "LOSS_TRANSIENT_CAN_DUCK"
+            else -> "UNKNOWN($focusChange)"
+        }
+
+    fun onAppForegrounded() {
+        coldStartRestoreGuard.onUiStarted()
+        if (!isForegroundPromoted) {
+            tryEnsureForegroundWithLatestNotification()
+        }
+        if (!::player.isInitialized) return
+        if (player.isPlaying && audioFocusState.isDucked) {
+            requestAudioFocus(forceRecoverFromDuck = true, reason = "app_foregrounded")
+        }
     }
 
     private fun clearPersistedQueueFiles() {
@@ -2346,13 +2510,18 @@ class MusicService :
         queue = queue,
         playWhenReady = playWhenReady,
         onInitialLoadFinished = null,
+        fromPersistedRestore = false,
     )
 
     private fun playQueue(
         queue: Queue,
         playWhenReady: Boolean,
         onInitialLoadFinished: (() -> Unit)?,
+        fromPersistedRestore: Boolean = false,
     ) {
+        if (!fromPersistedRestore) {
+            coldStartRestoreGuard.onQueueReplaced()
+        }
         val requestToken = beginPlaybackRequest()
         if (!playerInitialized.value) {
             Timber.tag(TAG).w("playQueue called before player initialization, queuing request")
@@ -2460,9 +2629,49 @@ class MusicService :
             }
     }
 
+    internal suspend fun onExternalQueueSelectionStarted() {
+        coldStartRestoreGuard.onQueueReplaced()
+        withContext(Dispatchers.Main.immediate) {
+            bootAutoPlayController.onExternalPlaybackAction()
+            beginPlaybackRequest()
+        }
+    }
+
+    internal suspend fun onExternalQueueSelection(
+        resetQueueMetadata: Boolean,
+        queueSize: Int = 0,
+    ) {
+        withContext(Dispatchers.Main.immediate) {
+            coldStartRestoreGuard.onQueueReplaced()
+            bootAutoPlayController.onExternalPlaybackAction()
+            beginPlaybackRequest()
+            if (resetQueueMetadata) {
+                resetPlaybackRecoveryForUserAction()
+                resetLoadMoreRecovery()
+                manualQueueTracker.reset()
+                currentQueue = EmptyQueue
+                queueTitle = null
+                originalQueueSize = queueSize
+            }
+        }
+    }
+
+    internal fun applyExternalVolume(newVolume: Float) {
+        coldStartRestoreGuard.onVolumeModified()
+        if (playerVolume.value != newVolume) {
+            playerVolume.value = newVolume
+        }
+        scope.launch {
+            safeDataStoreEdit { settings ->
+                settings[PlayerVolumeKey] = newVolume
+            }
+        }
+    }
+
     internal suspend fun buildVoiceRadioQueue(
         seed: MediaMetadata,
     ): MediaSession.MediaItemsWithStartPosition? {
+        onExternalQueueSelectionStarted()
         val radioQueue = YouTubeQueue.radio(seed)
         val initialStatus =
             try {
@@ -2485,6 +2694,9 @@ class MusicService :
                 radioItems = initialStatus.items,
             )
         withContext(Dispatchers.Main.immediate) {
+            coldStartRestoreGuard.onQueueReplaced()
+            bootAutoPlayController.onExternalPlaybackAction()
+            beginPlaybackRequest()
             resetPlaybackRecoveryForUserAction()
             resetLoadMoreRecovery()
             manualQueueTracker.reset()
@@ -2845,6 +3057,130 @@ class MusicService :
         }
     }
 
+    internal data class SetLikedResult(
+        val outcome: String,
+        val title: String = "",
+        val artist: String = "",
+    )
+
+    internal suspend fun setSongLiked(
+        mediaId: String,
+        liked: Boolean,
+    ): SetLikedResult {
+        if (mediaId.isBlank()) {
+            return SetLikedResult(MediaSessionConstants.LIKED_OUTCOME_NO_SONG)
+        }
+        var librarySong = withContext(Dispatchers.IO) { database.song(mediaId).first() }
+        if (librarySong == null) {
+            val playingMetadata =
+                withContext(Dispatchers.Main.immediate) {
+                    player.currentMetadata?.takeIf { it.id == mediaId }
+                }
+            if (playingMetadata != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching { database.withTransaction { insert(playingMetadata) } }
+                }
+                librarySong = withContext(Dispatchers.IO) { database.song(mediaId).first() }
+            }
+        }
+        val target = librarySong ?: return SetLikedResult(MediaSessionConstants.LIKED_OUTCOME_NO_SONG)
+        val songEntity = target.song
+        val title = songEntity.title
+        val artist = target.orderedArtists.firstOrNull()?.name.orEmpty()
+
+        if (songEntity.isEpisode) {
+            val isCurrentlySaved = songEntity.inLibrary != null
+            if (isCurrentlySaved == liked) {
+                return SetLikedResult(
+                    outcome =
+                        if (liked) {
+                            MediaSessionConstants.LIKED_OUTCOME_ALREADY_LIKED
+                        } else {
+                            MediaSessionConstants.LIKED_OUTCOME_ALREADY_UNLIKED
+                        },
+                    title = title,
+                    artist = artist,
+                )
+            }
+            val updatedEpisode =
+                songEntity.copy(
+                    inLibrary = if (liked) java.time.LocalDateTime.now() else null,
+                    isEpisode = true,
+                )
+            withContext(Dispatchers.IO) {
+                database.withTransaction { update(updatedEpisode) }
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (player.currentMediaItem?.mediaId == mediaId) {
+                    updateNotification(isLiked = liked)
+                    updateWidgetUI(player.isPlaying, isLiked = liked)
+                } else {
+                    updateNotification()
+                    updateWidgetUI(player.isPlaying)
+                }
+                syncCurrentMediaMetadataFromPlayer()
+            }
+            scope.launch(Dispatchers.IO) {
+                val setVideoId = if (!liked) database.getSetVideoId(songEntity.id)?.setVideoId else null
+                syncUtils.saveEpisode(songEntity.id, liked, setVideoId)
+            }
+            return SetLikedResult(
+                outcome =
+                    if (liked) {
+                        MediaSessionConstants.LIKED_OUTCOME_LIKED
+                    } else {
+                        MediaSessionConstants.LIKED_OUTCOME_UNLIKED
+                    },
+                title = title,
+                artist = artist,
+            )
+        }
+
+        if (songEntity.liked == liked) {
+            return SetLikedResult(
+                outcome =
+                    if (liked) {
+                        MediaSessionConstants.LIKED_OUTCOME_ALREADY_LIKED
+                    } else {
+                        MediaSessionConstants.LIKED_OUTCOME_ALREADY_UNLIKED
+                    },
+                title = title,
+                artist = artist,
+            )
+        }
+
+        val updatedSong = songEntity.toggleLike()
+        withContext(Dispatchers.IO) {
+            database.withTransaction { update(updatedSong) }
+        }
+        withContext(Dispatchers.Main.immediate) {
+            if (player.currentMediaItem?.mediaId == mediaId) {
+                updateNotification(isLiked = updatedSong.liked)
+                updateWidgetUI(player.isPlaying, isLiked = updatedSong.liked)
+            } else {
+                updateNotification()
+                updateWidgetUI(player.isPlaying)
+            }
+            syncCurrentMediaMetadataFromPlayer()
+        }
+        scope.launch(Dispatchers.IO) {
+            syncUtils.likeSong(updatedSong)
+            if (cachedPreference(AutoDownloadOnLikeKey, true) && updatedSong.liked) {
+                enqueueAutoDownloadOnLike(updatedSong)
+            }
+        }
+        return SetLikedResult(
+            outcome =
+                if (liked) {
+                    MediaSessionConstants.LIKED_OUTCOME_LIKED
+                } else {
+                    MediaSessionConstants.LIKED_OUTCOME_UNLIKED
+                },
+            title = title,
+            artist = artist,
+        )
+    }
+
     fun toggleLike() {
         scope.launch {
             val songToToggle = currentSong.first()
@@ -2867,22 +3203,43 @@ class MusicService :
                     syncUtils.likeSong(song)
 
                     if (cachedPreference(AutoDownloadOnLikeKey, true) && song.liked) {
-                        val downloadRequest =
-                            androidx.media3.exoplayer.offline.DownloadRequest
-                                .Builder(song.id, song.id.toUri())
-                                .setCustomCacheKey(song.id)
-                                .setData(song.title.toByteArray())
-                                .build()
-                        androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(
-                            this@MusicService,
-                            ExoDownloadService::class.java,
-                            downloadRequest,
-                            false,
-                        )
+                        enqueueAutoDownloadOnLike(song)
                     }
                 }
                 syncCurrentMediaMetadataFromPlayer()
             }
+        }
+    }
+
+    private fun enqueueAutoDownloadOnLike(song: com.metrolist.music.db.entities.SongEntity) {
+        val downloadRequest =
+            androidx.media3.exoplayer.offline.DownloadRequest
+                .Builder(song.id, song.id.toUri())
+                .setCustomCacheKey(song.id)
+                .setData(song.title.toByteArray())
+                .build()
+        val enqueueDirect = {
+            Handler(Looper.getMainLooper()).post {
+                mediaLibrarySessionCallback.downloadUtil.downloadManager.addDownload(downloadRequest)
+            }
+        }
+        if (isForegroundPromoted) {
+            runCatching {
+                androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(
+                    this@MusicService,
+                    ExoDownloadService::class.java,
+                    downloadRequest,
+                    false,
+                )
+            }.onFailure { error ->
+                Timber.tag(TAG).w(error, "ExoDownloadService start failed; queuing download directly")
+                enqueueDirect()
+            }
+        } else {
+            // Avoid launching ExoDownloadService when MusicService itself could not enter foreground
+            // (e.g. cold-start background VOICE_CONTROL); Media3 DownloadService calls startForeground()
+            // unconditionally and would crash with ForegroundServiceStartNotAllowedException on Android 12+.
+            enqueueDirect()
         }
     }
 
@@ -3506,6 +3863,18 @@ class MusicService :
 
         setupAudioNormalization()
 
+        if (player.playWhenReady && audioFocusState.isDucked) {
+            when (reason) {
+                Player.MEDIA_ITEM_TRANSITION_REASON_SEEK,
+                Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
+                -> requestAudioFocus(forceRecoverFromDuck = true, reason = "manual_track_transition")
+
+                Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT,
+                -> requestAudioFocus(forceRecoverFromDuck = false, reason = "auto_track_transition")
+            }
+        }
+
         scrobbleManager?.onSongStop()
         if (player.playWhenReady && player.playbackState == Player.STATE_READY) {
             scrobbleManager?.onSongStart(player.currentMetadata, duration = player.duration)
@@ -3637,6 +4006,9 @@ class MusicService :
             }
             if (playWhenReady) {
                 isPausedByVolumeMute = false
+                if (audioFocusState.isDucked) {
+                    requestAudioFocus(forceRecoverFromDuck = true, reason = "user_play_request")
+                }
             }
 
             if (!playWhenReady && !isPausedByVolumeMute) {
@@ -3670,7 +4042,7 @@ class MusicService :
             val isBufferingOrReady =
                 player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY
             if (isBufferingOrReady && player.playWhenReady) {
-                val focusGranted = requestAudioFocus()
+                val focusGranted = requestAudioFocus(reason = "playback_events")
                 if (focusGranted) {
                     openAudioEffectSession()
                 }
@@ -5805,31 +6177,38 @@ class MusicService :
     }
 
     /**
-     * [Context.startForegroundService] requires [startForeground] to succeed quickly. If we cannot
-     * enter the foreground state, stop immediately so the system does not ANR the app process.
+     * [Context.startForegroundService] requires [startForeground] to succeed quickly, so attempt
+     * promotion before any I/O. When Android 12+ denies foreground promotion during a background
+     * bound cold start (such as [com.metrolist.music.voice.VoiceControlReceiver]), keep the
+     * service alive so the media session can still initialize and handle bound requests.
      */
-    private fun ensureStartedAsForegroundOrStop(): Boolean =
+    private fun tryPromoteForegroundOnCreate(): ForegroundStartResult =
         startForegroundSafely(
             notification = createFallbackForegroundNotification(),
-            deniedMessage = "Foreground service start not allowed; stopping service to avoid ANR",
+            deniedMessage =
+                "Foreground service start not allowed during onCreate; continuing as bound background service",
             failureMessage = "Failed to enter foreground; stopping service to avoid ANR",
+            stopOnDenied = false,
+            stopOnFailure = true,
         )
 
     private fun ensureForegroundWithLatestNotificationOrStop(): Boolean =
         startForegroundSafely(
             notification = latestMediaNotification ?: createFallbackForegroundNotification(),
-            deniedMessage = "Foreground promotion denied during notification update; stopping service",
-            failureMessage = "Failed to promote service during notification update; stopping service",
+            deniedMessage = "Foreground promotion denied during start command; stopping service",
+            failureMessage = "Failed to promote service during start command; stopping service",
+            stopOnDenied = true,
             stopOnFailure = true,
-        )
+        ) == ForegroundStartResult.PROMOTED
 
     private fun tryEnsureForegroundWithLatestNotification(): Boolean =
         startForegroundSafely(
             notification = latestMediaNotification ?: createFallbackForegroundNotification(),
             deniedMessage = "Foreground promotion denied during notification update",
             failureMessage = "Failed to promote service during notification update",
+            stopOnDenied = false,
             stopOnFailure = false,
-        )
+        ) == ForegroundStartResult.PROMOTED
 
     private fun ensureForegroundChannelExists() {
         val nm = getSystemService(NotificationManager::class.java)
@@ -5865,8 +6244,9 @@ class MusicService :
         notification: Notification,
         deniedMessage: String,
         failureMessage: String,
+        stopOnDenied: Boolean = true,
         stopOnFailure: Boolean = true,
-    ): Boolean =
+    ): ForegroundStartResult =
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -5877,24 +6257,31 @@ class MusicService :
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-            true
+            isForegroundPromoted = true
+            ForegroundStartResult.PROMOTED
         } catch (e: Exception) {
             if (ForegroundServiceStartExceptionCompat.isStartNotAllowed(e)) {
                 Timber.tag(TAG).w(e, deniedMessage)
+                if (stopOnDenied) {
+                    stopSelf()
+                }
+                ForegroundStartResult.DENIED
             } else {
                 Timber.tag(TAG).e(e, failureMessage)
                 reportException(e)
+                if (stopOnFailure) {
+                    stopSelf()
+                }
+                ForegroundStartResult.FAILED
             }
-            if (stopOnFailure) {
-                stopSelf()
-            }
-            false
         }
 
     override fun onDestroy() {
         isRunning = false
+        isForegroundPromoted = false
 
         if (!::player.isInitialized) {
+            duckFocusWatchdog?.cancel()
             try {
                 scope.cancel()
             } catch (_: Exception) {
@@ -5949,6 +6336,10 @@ class MusicService :
         val superBinder = super.onBind(intent)
         if (superBinder != null) return superBinder
         bootAutoPlayController.onUiBound()
+        coldStartRestoreGuard.onUiStarted()
+        if (!isForegroundPromoted) {
+            tryEnsureForegroundWithLatestNotification()
+        }
         return binder
     }
 
@@ -5969,6 +6360,7 @@ class MusicService :
                 }
                 player.stop()
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                isForegroundPromoted = false
                 controllerFuture?.let { MediaController.releaseFuture(it) }
                 controllerFuture = null
                 // Media3: coordinates notification/foreground teardown and stopSelf; required when
@@ -5987,6 +6379,7 @@ class MusicService :
         // Queue/state remain persisted; opening the app restores playback as usual.
         if (::player.isInitialized && !player.isPlaying) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+            isForegroundPromoted = false
         }
     }
 
@@ -6001,6 +6394,7 @@ class MusicService :
             }
             player.stop()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            isForegroundPromoted = false
             controllerFuture?.let { MediaController.releaseFuture(it) }
             controllerFuture = null
             pauseAllPlayersAndStopSelf()
@@ -6052,6 +6446,13 @@ class MusicService :
         // media control.
         val isNotificationDismissal =
             intent?.getBooleanExtra(MediaNotification.NOTIFICATION_DISMISSED_EVENT_KEY, false) == true
+        if (isNotificationDismissal) {
+            isForegroundPromoted = false
+        }
+        val isStartedFromUi = intent?.getBooleanExtra(EXTRA_STARTED_FROM_UI, false) == true
+        if (isStartedFromUi && !isNotificationDismissal) {
+            coldStartRestoreGuard.onUiStarted()
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isNotificationDismissal) {
             if (!ensureForegroundWithLatestNotificationOrStop()) {
                 return START_NOT_STICKY
@@ -6269,6 +6670,7 @@ class MusicService :
         ) {
             Timber.tag(TAG).d("Stopping idle boot-started service with no playable queue")
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            isForegroundPromoted = false
             controllerFuture?.let { MediaController.releaseFuture(it) }
             controllerFuture = null
             stopSelf()
@@ -6375,13 +6777,20 @@ class MusicService :
         if (tryEnsureForegroundWithLatestNotification()) {
             return
         }
+        isForegroundPromoted = false
 
         if (!::player.isInitialized) {
             stopSelf()
             return
         }
 
-        if (player.isPlaying) {
+        if (
+            ForegroundServiceStartExceptionCompat.shouldKeepPlaybackAliveOnStartDenied(
+                isPlaying = player.isPlaying,
+                playWhenReady = player.playWhenReady,
+                playbackState = player.playbackState,
+            )
+        ) {
             Timber.tag(TAG).w("Keeping playback alive after denied foreground restart request")
             return
         }
@@ -6745,6 +7154,7 @@ class MusicService :
         const val EXTRA_ALARM_ID = "extra_alarm_id"
         const val EXTRA_ALARM_PLAYLIST_ID = "extra_alarm_playlist_id"
         const val EXTRA_ALARM_RANDOM_SONG = "extra_alarm_random_song"
+        const val EXTRA_STARTED_FROM_UI = "com.metrolist.music.extra.STARTED_FROM_UI"
 
         const val ROOT = "root"
         const val SONG = "song"

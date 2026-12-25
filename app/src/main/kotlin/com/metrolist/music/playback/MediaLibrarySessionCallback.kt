@@ -191,6 +191,7 @@ constructor(
             connectionResult.availableSessionCommands
                 .buildUpon()
                 .add(MediaSessionConstants.CommandToggleLike)
+                .add(MediaSessionConstants.CommandSetLiked)
                 .add(MediaSessionConstants.CommandToggleStartRadio)
                 .add(MediaSessionConstants.CommandToggleLibrary)
                 .add(MediaSessionConstants.CommandToggleShuffle)
@@ -218,6 +219,20 @@ constructor(
 
         return when (customCommand.customAction) {
             MediaSessionConstants.ACTION_TOGGLE_LIKE -> successfulCustomCommand(toggleLike)
+            MediaSessionConstants.ACTION_SET_LIKED ->
+                scope.future {
+                    val mediaId = args.getString(MediaSessionConstants.EXTRA_MEDIA_ID).orEmpty()
+                    val liked = args.getBoolean(MediaSessionConstants.EXTRA_LIKED, true)
+                    val result = service.setSongLiked(mediaId, liked)
+                    SessionResult(
+                        SessionResult.RESULT_SUCCESS,
+                        Bundle().apply {
+                            putString(MediaSessionConstants.EXTRA_LIKED_OUTCOME, result.outcome)
+                            putString(MediaSessionConstants.EXTRA_SONG_TITLE, result.title)
+                            putString(MediaSessionConstants.EXTRA_SONG_ARTIST, result.artist)
+                        },
+                    )
+                }
             MediaSessionConstants.ACTION_TOGGLE_START_RADIO -> successfulCustomCommand(toggleStartRadio)
             MediaSessionConstants.ACTION_TOGGLE_LIBRARY -> successfulCustomCommand(toggleLibrary)
             MediaSessionConstants.ACTION_TOGGLE_SHUFFLE ->
@@ -299,9 +314,7 @@ constructor(
         if (mode == MediaSessionConstants.VOLUME_MODE_GET) return current
         val newVolume = requestedPlayerVolume(mode, current, args.getFloat(MediaSessionConstants.EXTRA_VOLUME, current))
             ?: return current
-        if (newVolume != current) {
-            service.playerVolume.value = newVolume
-        }
+        service.applyExternalVolume(newVolume)
         return newVolume
     }
 
@@ -834,6 +847,9 @@ constructor(
                         ?: return@future defaultResult
                     val parentId = path.dropLast(1).joinToString("/")
                     val ids = carLibrary.songIds(parentId)
+                    if (ids.isNotEmpty()) {
+                        service.onExternalQueueSelectionStarted()
+                    }
                     val shuffle = songId == MusicService.SHUFFLE_ACTION
                     var items = carLibrary.queueItems(if (shuffle) ids.shuffled() else ids)
 
@@ -864,6 +880,9 @@ constructor(
                         }
                     }
 
+                    if (items.isNotEmpty()) {
+                        service.onExternalQueueSelection(resetQueueMetadata = true, queueSize = items.size)
+                    }
                     MediaItemsWithStartPosition(
                         items,
                         if (shuffle) 0 else items.indexOfFirst { it.mediaId == songId }.coerceAtLeast(0),
@@ -894,6 +913,9 @@ constructor(
                         return@future defaultResult
                     }
 
+                    if (songs.isNotEmpty()) {
+                        service.onExternalQueueSelection(resetQueueMetadata = true, queueSize = songs.size)
+                    }
                     // Check if this is a shuffle action
                     if (songId == MusicService.SHUFFLE_ACTION) {
                         MediaItemsWithStartPosition(
@@ -916,6 +938,7 @@ constructor(
                     }
                     val request = mediaItems.firstOrNull()?.mediaId?.let(::parseVoicePlayMediaId)
                         ?: return@future defaultResult
+                    service.onExternalQueueSelectionStarted()
                     val firstMediaItem = mediaItems.first()
                     val seedMetadata =
                         database.song(request.songId).first()?.toMediaMetadata()
@@ -940,6 +963,7 @@ constructor(
                     if (resolvedItems.isEmpty()) {
                         return@future defaultResult
                     }
+                    service.onExternalQueueSelection(resetQueueMetadata = true, queueSize = resolvedItems.size)
                     MediaItemsWithStartPosition(resolvedItems, 0, C.TIME_UNSET)
                 }
 
@@ -979,6 +1003,7 @@ constructor(
                     val searchResults = orderedMetadata.map { it.toMediaItem() }
                     val targetIndex = searchResults.indexOfFirst { it.mediaId == songId }
 
+                    service.onExternalQueueSelection(resetQueueMetadata = true, queueSize = searchResults.size)
                     MediaItemsWithStartPosition(
                         searchResults,
                         if (targetIndex >= 0) targetIndex else 0,
