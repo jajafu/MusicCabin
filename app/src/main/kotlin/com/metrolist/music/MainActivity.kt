@@ -1531,6 +1531,17 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        if (uri.scheme == "musiccabin" && uri.host == "wireless_mic") {
+            val host = android.net.Uri.encode(uri.getQueryParameter("host").orEmpty())
+            val code = uri.getQueryParameter("code").orEmpty().filter(Char::isDigit).take(6)
+            val currentRoute = navController.currentBackStackEntry?.destination?.route
+            navController.navigate("wireless_mic?host=$host&code=$code&mode=sender") {
+                if (currentRoute?.startsWith("wireless_mic") == true) {
+                    popUpTo(currentRoute) { inclusive = true }
+                }
+            }
+            return
+        }
         val coroutineScope = lifecycle.coroutineScope
 
         when (val path = uri.pathSegments.firstOrNull()) {

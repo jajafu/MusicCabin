@@ -99,6 +99,7 @@ import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.HideYoutubeShortsKey
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.mic.WirelessMicController
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
@@ -117,7 +118,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class TvPage { HOME, SEARCH, QUEUE, UPDATE, FRAME, LIBRARY, PLAYLIST, ACCOUNT }
+private enum class TvPage { HOME, SEARCH, QUEUE, UPDATE, FRAME, MIC, LIBRARY, PLAYLIST, ACCOUNT }
 
 private data class TvSongSection(
     val title: String,
@@ -282,10 +283,11 @@ fun TvScreen(
         }
         when (page) {
             TvPage.HOME -> focusRailItem(0, homeFocus)
-            TvPage.SEARCH -> focusRailItem(2, searchFocus)
-            TvPage.QUEUE -> focusRailItem(3, queueFocus)
-            TvPage.LIBRARY -> focusRailItem(4, libraryFocus)
-            TvPage.ACCOUNT -> focusRailItem(5, accountFocus)
+            TvPage.MIC -> Unit
+            TvPage.SEARCH -> focusRailItem(3, searchFocus)
+            TvPage.QUEUE -> focusRailItem(4, queueFocus)
+            TvPage.LIBRARY -> focusRailItem(5, libraryFocus)
+            TvPage.ACCOUNT -> focusRailItem(6, accountFocus)
             TvPage.PLAYLIST -> Unit
             TvPage.UPDATE -> Unit
             TvPage.FRAME -> Unit
@@ -475,6 +477,15 @@ fun TvScreen(
                                 false,
                             ) {
                                 page = TvPage.FRAME
+                            }
+                        }
+                        item {
+                            TvNavigationItem(
+                                tvLocalizedString(R.string.wireless_mic_title, R.string.wireless_mic_title_zh_tw),
+                                R.drawable.mic,
+                                page == TvPage.MIC,
+                            ) {
+                                page = TvPage.MIC
                             }
                         }
                         item {
@@ -874,6 +885,22 @@ fun TvScreen(
                     }
                 }
                 TvPage.FRAME -> Unit
+                TvPage.MIC -> {
+                    val wirelessMicHost by WirelessMicController.hostState.collectAsStateWithLifecycle()
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp),
+                    ) {
+                        item(key = "tv_mic_page_heading") {
+                            TvHeading(
+                                tvLocalizedString(R.string.wireless_mic_title, R.string.wireless_mic_title_zh_tw),
+                                tvLocalizedString(R.string.wireless_mic_subtitle, R.string.wireless_mic_subtitle_zh_tw),
+                            )
+                        }
+                        tvWirelessMicHostItems(wirelessMicHost)
+                    }
+                }
                 TvPage.ACCOUNT -> {
                     TvAuthPage(modifier = Modifier.weight(1f))
                 }

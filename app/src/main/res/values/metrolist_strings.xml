@@ -1640,4 +1640,112 @@
     <string name="photo_frame_show_lyrics_action_zh_tw" translatable="false">顯示歌詞</string>
     <string name="photo_frame_hide_lyrics_action" translatable="false">Hide lyrics</string>
     <string name="photo_frame_hide_lyrics_action_zh_tw" translatable="false">關閉歌詞</string>
+
+    <!-- Wireless Microphone (App-to-App LAN Mic) -->
+    <string name="wireless_mic_title">Wireless microphone</string>
+    <string name="wireless_mic_title_zh_tw" translatable="false">無線麥克風</string>
+    <string name="wireless_mic_subtitle">Sing with another phone on the same Wi-Fi or hotspot</string>
+    <string name="wireless_mic_subtitle_zh_tw" translatable="false">同區域網路或熱點下，用另一支手機當麥克風開唱</string>
+    <string name="wireless_mic_tab_sender">Use as mic</string>
+    <string name="wireless_mic_tab_sender_zh_tw" translatable="false">當麥克風</string>
+    <string name="wireless_mic_tab_host">Receive mics</string>
+    <string name="wireless_mic_tab_host_zh_tw" translatable="false">接收麥克風</string>
+    <string name="wireless_mic_sender_title">Wireless microphone active</string>
+    <string name="wireless_mic_sender_title_zh_tw" translatable="false">無線麥克風收音中</string>
+    <string name="wireless_mic_host_starting">Starting wireless mic receiver…</string>
+    <string name="wireless_mic_host_starting_zh_tw" translatable="false">正在啟動無線麥克風接收…</string>
+    <string name="wireless_mic_no_lan">Connect to Wi-Fi or turn on hotspot first</string>
+    <string name="wireless_mic_no_lan_zh_tw" translatable="false">請先連上 Wi-Fi 或開啟手機熱點</string>
+    <string name="wireless_mic_permission_required">Microphone permission is required</string>
+    <string name="wireless_mic_permission_required_zh_tw" translatable="false">需要麥克風權限才能收音</string>
+    <string name="wireless_mic_host_toggle">Enable wireless mic receiver</string>
+    <string name="wireless_mic_host_toggle_zh_tw" translatable="false">開啟無線麥克風接收</string>
+    <string name="wireless_mic_host_desc">Let up to 4 phones running MusicCabin sing through this device\'s speakers</string>
+    <string name="wireless_mic_host_desc_zh_tw" translatable="false">最多支援 4 支安裝 MusicCabin 的手機連線，透過本機喇叭混合播音</string>
+    <string name="wireless_mic_pairing_code">Pairing code</string>
+    <string name="wireless_mic_pairing_code_zh_tw" translatable="false">6 位數配對碼</string>
+    <string name="wireless_mic_rotate_code">New code</string>
+    <string name="wireless_mic_rotate_code_zh_tw" translatable="false">換新配對碼</string>
+    <string name="wireless_mic_qr_hint">Scan with another phone to connect as a microphone</string>
+    <string name="wireless_mic_qr_hint_zh_tw" translatable="false">用另一支手機掃描 QR 碼即可開啟 App 連線當麥克風</string>
+    <string name="wireless_mic_address">Address: %1$s</string>
+    <string name="wireless_mic_address_zh_tw" translatable="false">主機位址：%1$s</string>
+    <string name="wireless_mic_master_volume">Mic master volume: %1$d%%</string>
+    <string name="wireless_mic_master_volume_zh_tw" translatable="false">麥克風總音量：%1$d%%</string>
+    <string name="wireless_mic_noise_gate">Noise gate</string>
+    <string name="wireless_mic_noise_gate_zh_tw" translatable="false">噪音閘門</string>
+    <string name="wireless_mic_noise_gate_desc">Reduce background road noise and speaker bleed when not singing</string>
+    <string name="wireless_mic_noise_gate_desc_zh_tw" translatable="false">未唱歌時自動壓低環境車噪與喇叭漏音</string>
+    <string name="wireless_mic_feedback_tip">If howling occurs, lower mic volume or keep the phone away from speakers.</string>
+    <string name="wireless_mic_feedback_tip_zh_tw" translatable="false">若出現嘯叫或回音，請調低麥克風音量或讓手機遠離喇叭。</string>
+    <string name="wireless_mic_connected_count">Connected microphones (%1$d/%2$d)</string>
+    <string name="wireless_mic_connected_count_zh_tw" translatable="false">已連線的麥克風（%1$d/%2$d）</string>
+    <string name="wireless_mic_no_singers">No microphones connected yet</string>
+    <string name="wireless_mic_no_singers_zh_tw" translatable="false">尚未有手機連線</string>
+    <string name="wireless_mic_nearby_hosts">Nearby hosts</string>
+    <string name="wireless_mic_nearby_hosts_zh_tw" translatable="false">附近的主機</string>
+    <string name="wireless_mic_scan_hosts">Scan</string>
+    <string name="wireless_mic_scan_hosts_zh_tw" translatable="false">重新搜尋</string>
+    <string name="wireless_mic_no_hosts_found">No hosts found yet. Make sure both devices share Wi-Fi or a hotspot, or enter the address manually.</string>
+    <string name="wireless_mic_no_hosts_found_zh_tw" translatable="false">尚未搜尋到主機。請確認兩台裝置在同一個 Wi-Fi 或熱點下，或手動輸入位址與配對碼。</string>
+    <string name="wireless_mic_host_address_label">Host address</string>
+    <string name="wireless_mic_host_address_label_zh_tw" translatable="false">主機位址（IP 或 IP:埠號）</string>
+    <string name="wireless_mic_singer_name_label">Your name</string>
+    <string name="wireless_mic_singer_name_label_zh_tw" translatable="false">演唱者名稱</string>
+    <string name="wireless_mic_connect">Connect &amp; sing</string>
+    <string name="wireless_mic_connect_zh_tw" translatable="false">連線開唱</string>
+    <string name="wireless_mic_connecting">Connecting…</string>
+    <string name="wireless_mic_connecting_zh_tw" translatable="false">連線中…</string>
+    <string name="wireless_mic_disconnect">Disconnect</string>
+    <string name="wireless_mic_disconnect_zh_tw" translatable="false">斷開連線</string>
+    <string name="wireless_mic_stop">Stop</string>
+    <string name="wireless_mic_stop_zh_tw" translatable="false">停止</string>
+    <string name="wireless_mic_mute">Mute</string>
+    <string name="wireless_mic_mute_zh_tw" translatable="false">靜音</string>
+    <string name="wireless_mic_unmute">Unmute</string>
+    <string name="wireless_mic_unmute_zh_tw" translatable="false">取消靜音</string>
+    <string name="wireless_mic_muted">Muted</string>
+    <string name="wireless_mic_muted_zh_tw" translatable="false">已靜音</string>
+    <string name="wireless_mic_muted_by_host">Muted by host</string>
+    <string name="wireless_mic_muted_by_host_zh_tw" translatable="false">已被主機靜音</string>
+    <string name="wireless_mic_kick">Remove</string>
+    <string name="wireless_mic_kick_zh_tw" translatable="false">移除</string>
+    <string name="wireless_mic_gain">Mic gain: %1$d%%</string>
+    <string name="wireless_mic_gain_zh_tw" translatable="false">收音增益：%1$d%%</string>
+    <string name="wireless_mic_live_badge">Live · %1$s</string>
+    <string name="wireless_mic_live_badge_zh_tw" translatable="false">收音中 · %1$s</string>
+    <string name="wireless_mic_metrics">Latency %1$d ms · Jitter %2$d ms · Loss %3$.1f%%</string>
+    <string name="wireless_mic_metrics_zh_tw" translatable="false">延遲 %1$d ms · 抖動 %2$d ms · 遺失 %3$.1f%%</string>
+    <string name="wireless_mic_weak_network">Weak network</string>
+    <string name="wireless_mic_weak_network_zh_tw" translatable="false">網路不穩</string>
+    <string name="wireless_mic_overlay_waiting">Mic host on</string>
+    <string name="wireless_mic_overlay_waiting_zh_tw" translatable="false">麥克風待機</string>
+    <string name="wireless_mic_overlay_active">Mic · %1$d</string>
+    <string name="wireless_mic_overlay_active_zh_tw" translatable="false">麥克風 · %1$d 人</string>
+    <string name="wireless_mic_singer_volume">Volume: %1$d%%</string>
+    <string name="wireless_mic_singer_volume_zh_tw" translatable="false">音量：%1$d%%</string>
+    <string name="wireless_mic_error_invalid_host">Invalid host address</string>
+    <string name="wireless_mic_error_invalid_host_zh_tw" translatable="false">主機位址格式不正確</string>
+    <string name="wireless_mic_error_wrong_code">Wrong pairing code</string>
+    <string name="wireless_mic_error_wrong_code_zh_tw" translatable="false">配對碼錯誤</string>
+    <string name="wireless_mic_error_host_full">Host microphone slots are full</string>
+    <string name="wireless_mic_error_host_full_zh_tw" translatable="false">主機麥克風連線人數已滿</string>
+    <string name="wireless_mic_error_too_many_attempts">Too many wrong codes; tap New code on host</string>
+    <string name="wireless_mic_error_too_many_attempts_zh_tw" translatable="false">配對碼錯誤次數過多，請在主機端換新配對碼</string>
+    <string name="wireless_mic_error_cannot_reach">Cannot reach host on LAN</string>
+    <string name="wireless_mic_error_cannot_reach_zh_tw" translatable="false">無法連線到區域網路主機，請確認兩台裝置在同一個 Wi-Fi 或熱點下</string>
+    <string name="wireless_mic_error_connection_failed">Connection failed</string>
+    <string name="wireless_mic_error_connection_failed_zh_tw" translatable="false">連線失敗</string>
+    <string name="wireless_mic_error_mic_unavailable">Microphone unavailable</string>
+    <string name="wireless_mic_error_mic_unavailable_zh_tw" translatable="false">無法開啟手機麥克風，可能正被其他應用程式使用</string>
+    <string name="wireless_mic_error_udp_failed">Unable to open audio stream socket</string>
+    <string name="wireless_mic_error_udp_failed_zh_tw" translatable="false">無法建立音訊傳輸連線</string>
+    <string name="wireless_mic_error_cannot_resolve">Cannot resolve host address</string>
+    <string name="wireless_mic_error_cannot_resolve_zh_tw" translatable="false">無法解析主機位址</string>
+    <string name="wireless_mic_error_disconnected_by_host">Disconnected by host</string>
+    <string name="wireless_mic_error_disconnected_by_host_zh_tw" translatable="false">已由主機中斷連線</string>
+    <string name="wireless_mic_error_host_timeout">Lost connection to host</string>
+    <string name="wireless_mic_error_host_timeout_zh_tw" translatable="false">與主機連線逾時中斷</string>
+    <string name="wireless_mic_error_start_failed">Unable to start wireless mic service</string>
+    <string name="wireless_mic_error_start_failed_zh_tw" translatable="false">無法啟動無線麥克風前景服務</string>
 </resources>

@@ -1,0 +1,858 @@
+/**
+ * Metrolist Project (C) 2026
+ * Licensed under GPL-3.0 | See git history for contributors
+ */
+
+package com.metrolist.music.mic
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.InetAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+
+class WirelessMicProtocolTest {
+    @Test
+    fun audioPacketRoundTripsAndRejectsInvalidHeaders() {
+        val pcm = shortArrayOf(0, 1200, -16384, 32767, -32768)
+        val packet = WirelessMicPacket(
+            type = WirelessMicConstants.TYPE_AUDIO,
+            token = 0x12345678,
+            sampleCount = pcm.size,
+            flags = WirelessMicConstants.FLAG_MUTED,
+            sampleRate = 48_000,
+            sampleIndex = 960L,
+            timestampMs = 1234.5,
+            samples = pcm,
+        )
+        val buf = ByteArray(WirelessMicConstants.HEADER_BYTES + pcm.size * 2)
+        val len = packet.encode(buf)
+        assertEquals(WirelessMicConstants.HEADER_BYTES + pcm.size * 2, len)
+
+        val decoded = WirelessMicPacket.decode(buf, len)
+        assertNotNull(decoded)
+        assertEquals(packet.type, decoded!!.type)
+        assertEquals(packet.token, decoded.token)
+        assertEquals(packet.sampleCount, decoded.sampleCount)
+        assertEquals(packet.flags, decoded.flags)
+        assertEquals(packet.sampleRate, decoded.sampleRate)
+        assertEquals(packet.sampleIndex, decoded.sampleIndex)
+        assertEquals(packet.timestampMs, decoded.timestampMs, 1e-6)
+        assertArrayEquals(pcm, decoded.samples)
+
+        // Corrupt magic
+        val badMagic = buf.copyOf()
+        badMagic[0] = 0
+        assertNull(WirelessMicPacket.decode(badMagic, len))
+
+        // Truncated payload
+        assertNull(WirelessMicPacket.decode(buf, len - 2))
+
+        // Bad sample count (0 on AUDIO)
+        val zeroAudio = WirelessMicPacket(
+            type = WirelessMicConstants.TYPE_AUDIO,
+            token = 1,
+            sampleCount = 0,
+            flags = 0,
+            sampleRate = 48_000,
+            sampleIndex = 0L,
+            timestampMs = Double.NaN,
+        )
+        val zBuf = ByteArray(WirelessMicConstants.HEADER_BYTES)
+        zeroAudio.encode(zBuf)
+        assertNull(WirelessMicPacket.decode(zBuf, zBuf.size))
+    }
+
+    @Test
+    fun statusPacketEncodesMetricsAndFlags() {
+        val buf = ByteArray(WirelessMicConstants.HEADER_BYTES)
+        val len = WirelessMicPacket.encodeStatus(
+            token = 42,
+            latencyMs = 34.5f,
+            jitterMs = 8.2f,
+            lossPct = 3.7f,
+            weak = true,
+            mutedByHost = true,
+            target = buf,
+        )
+        val decoded = WirelessMicPacket.decode(buf, len)!!
+        val metrics = WirelessMicPacket.decodeStatusMetrics(decoded)
+        assertEquals(34.5f, metrics.latencyMs, 0.11f)
+        assertEquals(8.2f, metrics.jitterMs, 0.11f)
+        assertEquals(3.7f, metrics.lossPct, 0.11f)
+        assertTrue(metrics.weak)
+        assertTrue(metrics.mutedByHost)
+    }
+
+    @Test
+    fun hostClockPicksMinimumRttOffset() {
+        val clock = HostClock()
+        // True offset = +1000 ms
+        clock.push(sentMs = 100.0, hostMs = 1120.0, receivedMs = 140.0) // rtt 40 -> offset 1000
+        clock.push(sentMs = 200.0, hostMs = 1205.0, receivedMs = 210.0) // rtt 10 -> offset 1000 (best)
+        clock.push(sentMs = 300.0, hostMs = 1350.0, receivedMs = 390.0) // rtt 90 (noisy)
+        assertEquals(10.0, clock.bestRttMs!!, 1e-6)
+        assertEquals(1000.0, clock.offsetMs!!, 1e-6)
+    }
+
+    @Test
+    fun qualityTrackerUsesHysteresis() {
+        val tracker = MicQualityTracker()
+        var concealed = 0.0
+        for (s in 0L..5L) {
+            concealed += 5.0
+            tracker.update(s * 1_000L, concealed, latencyMs = 30f)
+            assertFalse(tracker.weak)
+        }
+        // Heavy loss triggers weak
+        for (s in 6L..12L) {
+            concealed += 120.0
+            tracker.update(s * 1_000L, concealed, latencyMs = 40f)
+        }
+        assertTrue(tracker.weak)
+        // Mild loss (2%) stays weak because recovery threshold is <= 1%
+        concealed += 20.0
+        tracker.update(13_000L, concealed, latencyMs = 40f)
+        assertTrue(tracker.weak)
+        // Sustained clean audio recovers
+        for (s in 14L..21L) {
+            concealed += 2.0
+            tracker.update(s * 1_000L, concealed, latencyMs = 40f)
+        }
+        assertFalse(tracker.weak)
+    }
+
+    @Test
+    fun normalizeHostPortHandlesCommonFormats() {
+        assertEquals("192.168.1.5" to WirelessMicConstants.CONTROL_PORT, WirelessMicNetUtils.normalizeHostPort("192.168.1.5"))
+        assertEquals("192.168.43.1" to 38749, WirelessMicNetUtils.normalizeHostPort("http://192.168.43.1:38749/?code=123456"))
+        assertEquals("10.0.0.2" to 40000, WirelessMicNetUtils.normalizeHostPort(" 10.0.0.2:40000 "))
+        assertNull(WirelessMicNetUtils.normalizeHostPort(""))
+        assertNull(WirelessMicNetUtils.normalizeHostPort("192.168.1.5:99999"))
+        assertNull(WirelessMicNetUtils.normalizeHostPort("bad host"))
+    }
+
+    @Test
+    fun jitterBufferOrdersOutOfOrderPacketsAndConcealsGaps() {
+        val jb = WirelessMicJitterBuffer(outputSampleRate = 48_000, minDelayMs = 20.0)
+        val p0 = ShortArray(480) { 8000 }
+        val p1 = ShortArray(480) { 16000 }
+        val p2 = ShortArray(480) { 24000 }
+
+        // Push packet 0, then packet 2 before packet 1
+        jb.push(p0, 480, 48_000, 0L, 0.0, 10.0)
+        jb.push(p2, 480, 48_000, 960L, 20.0, 22.0)
+        jb.push(p1, 480, 48_000, 480L, 10.0, 25.0)
+
+        val out = FloatArray(480)
+        var nonZeroBlocks = 0
+        // Drain initial 20 ms pre-buffer + 30 ms of audio
+        repeat(8) {
+            if (jb.read(out, 480, noiseGateEnabled = false)) {
+                if (out.any { abs(it) > 0.1f }) nonZeroBlocks++
+            }
+        }
+        assertTrue("Expected ordered audio blocks to be played out, got $nonZeroBlocks", nonZeroBlocks >= 3)
+        assertTrue(jb.stats().concealedMs >= 0.0)
+    }
+
+    @Test
+    fun hostAndClientExchangePairingAndAudioOverLoopback() {
+        val mixedFrames = CopyOnWriteArrayList<ShortArray>()
+        val audioReceivedLatch = CountDownLatch(3)
+
+        val fakeOutput = object : MicAudioOutput {
+            override fun write(samples: ShortArray, count: Int) {
+                if (samples.take(count).any { abs(it.toInt()) > 500 }) {
+                    mixedFrames.add(samples.copyOf(count))
+                    audioReceivedLatch.countDown()
+                }
+            }
+
+            override fun pause() = Unit
+            override fun close() = Unit
+        }
+
+        val host = WirelessMicHostEngine(
+            bindAddress = InetAddress.getByName("127.0.0.1"),
+            advertisedIp = "127.0.0.1",
+            hostName = "TestCarUnit",
+            controlPort = 0,
+            audioUdpPort = 0,
+            discoveryUdpPort = -1,
+            audioOutputFactory = { fakeOutput },
+            onStateChanged = {},
+        )
+
+        val hostState = host.start()
+        assertTrue(hostState.running)
+        assertEquals(6, host.currentPairingCode.length)
+
+        val fakeInput = object : MicAudioInput {
+            override val sampleRate: Int = 48_000
+            private var closed = false
+            override fun read(buffer: ShortArray, count: Int): Int {
+                if (closed) return -1
+                for (i in 0 until count) {
+                    buffer[i] = if ((i / 10) % 2 == 0) 12000 else -12000
+                }
+                Thread.sleep(10)
+                return count
+            }
+
+            override fun close() {
+                closed = true
+            }
+        }
+
+        val liveLatch = CountDownLatch(1)
+        val client = WirelessMicClientEngine(
+            hostAddressRaw = "127.0.0.1:${host.actualControlPort}",
+            pairingCode = host.currentPairingCode,
+            singerName = "BackseatPhone",
+            audioInputFactory = { fakeInput },
+            onStateChanged = { st ->
+                if (st.phase == WirelessMicClientPhase.LIVE) {
+                    liveLatch.countDown()
+                }
+            },
+        )
+
+        try {
+            client.start()
+            assertTrue("Client did not reach LIVE", liveLatch.await(4, TimeUnit.SECONDS))
+            assertTrue("Host mixer did not output client audio", audioReceivedLatch.await(4, TimeUnit.SECONDS))
+            assertTrue(mixedFrames.isNotEmpty())
+        } finally {
+            client.stop()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun jitterBufferDoesNotCountPreRollAsLossAndResamples44100Contiguously() {
+        val jb = WirelessMicJitterBuffer(outputSampleRate = 48_000, minDelayMs = 20.0)
+        // Push 4 consecutive 44.1 kHz frames (441 samples each -> 480 output samples each).
+        for (i in 0 until 4) {
+            val frame = ShortArray(441) { 10_000 }
+            jb.push(frame, 441, 44_100, i * 441L, i * 10.0, 10.0 + i * 10.0)
+        }
+        val out = FloatArray(480)
+        // First 2 reads are pre-roll silence (before sample 0); should not add to concealedMs.
+        repeat(2) {
+            assertFalse(jb.read(out, 480, noiseGateEnabled = false))
+        }
+        assertEquals(0.0, jb.stats().concealedMs, 1e-6)
+        // Next 4 reads should all be contiguous real resampled audio with 0 concealedMs.
+        repeat(4) {
+            assertTrue(jb.read(out, 480, noiseGateEnabled = false))
+            assertTrue(out.all { it > 0.25f })
+        }
+        assertEquals(0.0, jb.stats().concealedMs, 1e-6)
+    }
+
+    @Test
+    fun jitterBufferKeepsNoiseGateClosedAcrossDroppedFrame() {
+        val jb = WirelessMicJitterBuffer(outputSampleRate = 48_000, minDelayMs = 10.0)
+        // Quiet noise floor (~ -60 dB -> amplitude ~30) fed at real-time 10 ms cadence so noise gate closes smoothly.
+        val quiet = ShortArray(480) { 30 }
+        val out = FloatArray(480)
+        jb.push(quiet, 480, 48_000, 0L, 0.0, 10.0)
+        assertFalse(jb.read(out, 480, noiseGateEnabled = true, gateThresholdDb = -46f)) // 10 ms pre-roll
+        for (i in 1..40) {
+            jb.push(quiet, 480, 48_000, i * 480L, i * 10.0, 10.0 + i * 10.0)
+            assertTrue(jb.read(out, 480, noiseGateEnabled = true, gateThresholdDb = -46f))
+        }
+        // Drain frame 40, then drop frame 41 (read with no queued audio), then receive frame 42.
+        assertTrue(jb.read(out, 480, noiseGateEnabled = true, gateThresholdDb = -46f))
+        assertFalse(jb.read(out, 480, noiseGateEnabled = true, gateThresholdDb = -46f))
+        jb.push(quiet, 480, 48_000, 42 * 480L, 420.0, 430.0)
+        assertTrue(jb.read(out, 480, noiseGateEnabled = true, gateThresholdDb = -46f))
+        // Gate should still strongly attenuate the quiet frame (< 25% of raw 30/32768 ≈ 0.000915).
+        val peak = out.maxOf { abs(it) }
+        assertTrue("Expected noise gate to remain attenuated after dropped frame, got peak=$peak", peak < 0.00025f)
+    }
+
+    @Test
+    fun nonLanInterfacesAreFilteredOut() {
+        assertTrue(WirelessMicNetUtils.isNonLanInterfaceName("rmnet_data0"))
+        assertTrue(WirelessMicNetUtils.isNonLanInterfaceName("v4-rmnet_data1"))
+        assertTrue(WirelessMicNetUtils.isNonLanInterfaceName("ccmni0"))
+        assertTrue(WirelessMicNetUtils.isNonLanInterfaceName("tun0"))
+        assertTrue(WirelessMicNetUtils.isNonLanInterfaceName("utun0"))
+        assertTrue(WirelessMicNetUtils.isNonLanInterfaceName("wg0"))
+        assertFalse(WirelessMicNetUtils.isNonLanInterfaceName("wlan0"))
+        assertFalse(WirelessMicNetUtils.isNonLanInterfaceName("ap0"))
+        assertFalse(WirelessMicNetUtils.isNonLanInterfaceName("swlan0"))
+        assertFalse(WirelessMicNetUtils.isNonLanInterfaceName("eth0"))
+    }
+
+    @Test
+    fun hostRejectsWrongCodeLocksOutAndSupportsKickBye() {
+        val noOpOutput = object : MicAudioOutput {
+            override fun write(samples: ShortArray, count: Int) = Unit
+            override fun pause() = Unit
+            override fun close() = Unit
+        }
+        var latestHostState = WirelessMicHostState()
+        val host = WirelessMicHostEngine(
+            bindAddress = InetAddress.getByName("127.0.0.1"),
+            advertisedIp = "127.0.0.1",
+            hostName = "LockoutUnit",
+            controlPort = 0,
+            audioUdpPort = 0,
+            discoveryUdpPort = -1,
+            audioOutputFactory = { noOpOutput },
+            onStateChanged = { latestHostState = it },
+        )
+        assertTrue(host.start().running)
+
+        fun makeInput(): MicAudioInput = object : MicAudioInput {
+            override val sampleRate: Int = 48_000
+            @Volatile private var closed = false
+            override fun read(buffer: ShortArray, count: Int): Int {
+                if (closed) return -1
+                buffer.fill(1000, 0, count)
+                Thread.sleep(10)
+                return count
+            }
+
+            override fun close() {
+                closed = true
+            }
+        }
+
+        try {
+            val badCode = if (host.currentPairingCode == "000000") "999999" else "000000"
+            // 10 wrong codes trigger 403, 11th triggers 429 TOO_MANY_ATTEMPTS
+            for (attempt in 1..WirelessMicConstants.MAX_PAIR_ATTEMPTS) {
+                val errLatch = CountDownLatch(1)
+                var gotError: WirelessMicError? = null
+                val c = WirelessMicClientEngine(
+                    hostAddressRaw = "127.0.0.1:${host.actualControlPort}",
+                    pairingCode = badCode,
+                    singerName = "Bad",
+                    audioInputFactory = ::makeInput,
+                    onStateChanged = { st ->
+                        if (st.phase == WirelessMicClientPhase.ERROR) {
+                            gotError = st.errorCode
+                            errLatch.countDown()
+                        }
+                    },
+                )
+                c.start()
+                assertTrue("Attempt $attempt did not error", errLatch.await(3, TimeUnit.SECONDS))
+                assertEquals(WirelessMicError.WRONG_PAIRING_CODE, gotError)
+            }
+
+            val lockLatch = CountDownLatch(1)
+            var lockError: WirelessMicError? = null
+            WirelessMicClientEngine(
+                hostAddressRaw = "127.0.0.1:${host.actualControlPort}",
+                pairingCode = host.currentPairingCode,
+                singerName = "LockedOut",
+                audioInputFactory = ::makeInput,
+                onStateChanged = { st ->
+                    if (st.phase == WirelessMicClientPhase.ERROR) {
+                        lockError = st.errorCode
+                        lockLatch.countDown()
+                    }
+                },
+            ).start()
+            assertTrue(lockLatch.await(3, TimeUnit.SECONDS))
+            assertEquals(WirelessMicError.TOO_MANY_ATTEMPTS, lockError)
+
+            // Rotating code clears lockout and lets singer connect, then host kicks singer with TYPE_BYE.
+            host.rotatePairingCode()
+            val liveLatch = CountDownLatch(1)
+            val kickLatch = CountDownLatch(1)
+            var kickError: WirelessMicError? = null
+            val client = WirelessMicClientEngine(
+                hostAddressRaw = "127.0.0.1:${host.actualControlPort}",
+                pairingCode = host.currentPairingCode,
+                singerName = "KickTarget",
+                audioInputFactory = ::makeInput,
+                onStateChanged = { st ->
+                    if (st.phase == WirelessMicClientPhase.LIVE) liveLatch.countDown()
+                    if (st.phase == WirelessMicClientPhase.ERROR) {
+                        kickError = st.errorCode
+                        kickLatch.countDown()
+                    }
+                },
+            )
+            client.start()
+            assertTrue(liveLatch.await(4, TimeUnit.SECONDS))
+
+            // Wait briefly for UDP packet to register remote address on host before kicking.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (latestHostState.singers.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(20)
+            }
+            val token = latestHostState.singers.first().token
+            Thread.sleep(100)
+            host.kickSinger(token)
+
+            assertTrue("Kicked client did not receive TYPE_BYE", kickLatch.await(4, TimeUnit.SECONDS))
+            assertEquals(WirelessMicError.DISCONNECTED_BY_HOST, kickError)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun hostEnforcesMaxFourSingersCap() {
+        val noOpOutput = object : MicAudioOutput {
+            override fun write(samples: ShortArray, count: Int) = Unit
+            override fun pause() = Unit
+            override fun close() = Unit
+        }
+        val host = WirelessMicHostEngine(
+            bindAddress = InetAddress.getByName("127.0.0.1"),
+            advertisedIp = "127.0.0.1",
+            hostName = "CapUnit",
+            controlPort = 0,
+            audioUdpPort = 0,
+            discoveryUdpPort = -1,
+            audioOutputFactory = { noOpOutput },
+            onStateChanged = {},
+        )
+        assertTrue(host.start().running)
+
+        fun makeInput(): MicAudioInput = object : MicAudioInput {
+            override val sampleRate: Int = 48_000
+            @Volatile private var closed = false
+            override fun read(buffer: ShortArray, count: Int): Int {
+                if (closed) return -1
+                buffer.fill(500, 0, count)
+                Thread.sleep(10)
+                return count
+            }
+
+            override fun close() {
+                closed = true
+            }
+        }
+
+        val clients = mutableListOf<WirelessMicClientEngine>()
+        try {
+            for (i in 1..WirelessMicConstants.MAX_SINGERS) {
+                val liveLatch = CountDownLatch(1)
+                val c = WirelessMicClientEngine(
+                    hostAddressRaw = "127.0.0.1:${host.actualControlPort}",
+                    pairingCode = host.currentPairingCode,
+                    singerName = "Singer-$i",
+                    audioInputFactory = ::makeInput,
+                    onStateChanged = { st -> if (st.phase == WirelessMicClientPhase.LIVE) liveLatch.countDown() },
+                )
+                clients += c
+                c.start()
+                assertTrue("Singer $i did not reach LIVE", liveLatch.await(4, TimeUnit.SECONDS))
+            }
+
+            val fullLatch = CountDownLatch(1)
+            var fullError: WirelessMicError? = null
+            WirelessMicClientEngine(
+                hostAddressRaw = "127.0.0.1:${host.actualControlPort}",
+                pairingCode = host.currentPairingCode,
+                singerName = "Singer-5",
+                audioInputFactory = ::makeInput,
+                onStateChanged = { st ->
+                    if (st.phase == WirelessMicClientPhase.ERROR) {
+                        fullError = st.errorCode
+                        fullLatch.countDown()
+                    }
+                },
+            ).start()
+            assertTrue("5th singer did not fail with HOST_FULL", fullLatch.await(4, TimeUnit.SECONDS))
+            assertEquals(WirelessMicError.HOST_FULL, fullError)
+        } finally {
+            clients.forEach { it.stop() }
+            host.stop()
+        }
+    }
+
+    @Test
+    fun clientStopDoesNotReleaseAudioInputWhileReadIsBlocked() {
+        val noOpOutput = object : MicAudioOutput {
+            override fun write(samples: ShortArray, count: Int) = Unit
+            override fun pause() = Unit
+            override fun close() = Unit
+        }
+        val host = WirelessMicHostEngine(
+            bindAddress = InetAddress.getByName("127.0.0.1"),
+            advertisedIp = "127.0.0.1",
+            hostName = "StopSafetyUnit",
+            controlPort = 0,
+            audioUdpPort = 0,
+            discoveryUdpPort = -1,
+            audioOutputFactory = { noOpOutput },
+            onStateChanged = {},
+        )
+        assertTrue(host.start().running)
+
+        val readEnteredLatch = CountDownLatch(1)
+        val stopCaptureLatch = CountDownLatch(1)
+        val stoppedLatch = CountDownLatch(1)
+        val inRead = AtomicBoolean(false)
+        val closeWhileReading = AtomicBoolean(false)
+        val closeCount = AtomicInteger(0)
+        val stopCaptureCount = AtomicInteger(0)
+
+        val blockingInput = object : MicAudioInput {
+            override val sampleRate: Int = 48_000
+            override fun read(buffer: ShortArray, count: Int): Int {
+                inRead.set(true)
+                try {
+                    readEnteredLatch.countDown()
+                    // Block until stopCapture() wakes us up, mirroring AudioRecord.READ_BLOCKING.
+                    stopCaptureLatch.await(3, TimeUnit.SECONDS)
+                    return -1
+                } finally {
+                    inRead.set(false)
+                }
+            }
+
+            override fun stopCapture() {
+                stopCaptureCount.incrementAndGet()
+                stopCaptureLatch.countDown()
+            }
+
+            override fun close() {
+                if (inRead.get()) closeWhileReading.set(true)
+                closeCount.incrementAndGet()
+            }
+        }
+
+        val liveAfterStop = AtomicBoolean(false)
+        val stoppedRequested = AtomicBoolean(false)
+        val client = WirelessMicClientEngine(
+            hostAddressRaw = "127.0.0.1:${host.actualControlPort}",
+            pairingCode = host.currentPairingCode,
+            singerName = "SafeStopPhone",
+            audioInputFactory = { blockingInput },
+            onStateChanged = { st ->
+                if (stoppedRequested.get() && st.phase == WirelessMicClientPhase.LIVE) {
+                    liveAfterStop.set(true)
+                }
+            },
+            onStopped = { stoppedLatch.countDown() },
+        )
+
+        try {
+            client.start()
+            assertTrue("Client did not enter read()", readEnteredLatch.await(4, TimeUnit.SECONDS))
+            stoppedRequested.set(true)
+            client.stop()
+            assertTrue("Client did not stop cleanly", stoppedLatch.await(4, TimeUnit.SECONDS))
+            assertTrue("Expected stopCapture() to be invoked", stopCaptureCount.get() >= 1)
+            assertFalse("AudioRecord.close() must not run while read() is active", closeWhileReading.get())
+            assertEquals("AudioRecord.close() should run exactly once", 1, closeCount.get())
+            assertFalse("Client must not emit LIVE after stop()", liveAfterStop.get())
+        } finally {
+            client.stop()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun hostMixerOutputsSmoothConcealmentWhenPacketDrops() {
+        val writtenFrames = CopyOnWriteArrayList<ShortArray>()
+        val sawRealAudio = AtomicBoolean(false)
+        val concealmentObservedLatch = CountDownLatch(1)
+
+        val captureOutput = object : MicAudioOutput {
+            override fun write(samples: ShortArray, count: Int) {
+                val copy = samples.copyOf(count)
+                writtenFrames.add(copy)
+                val first = copy[0].toInt()
+                val last = copy[count - 1].toInt()
+                if (first > 10_000 && last > 10_000) {
+                    sawRealAudio.set(true)
+                } else if (sawRealAudio.get() && first > 5_000 && last in 0..500) {
+                    // Smooth fade-to-zero concealment starts near previous amplitude and decays to ~0.
+                    concealmentObservedLatch.countDown()
+                }
+            }
+
+            override fun pause() = Unit
+            override fun close() = Unit
+        }
+
+        val host = WirelessMicHostEngine(
+            bindAddress = InetAddress.getByName("127.0.0.1"),
+            advertisedIp = "127.0.0.1",
+            hostName = "ConcealUnit",
+            controlPort = 0,
+            audioUdpPort = 0,
+            discoveryUdpPort = -1,
+            audioOutputFactory = { captureOutput },
+            onStateChanged = {},
+        )
+        host.setNoiseGateEnabled(false)
+        assertTrue(host.start().running)
+
+        val framesSent = AtomicInteger(0)
+        val burstThenDropInput = object : MicAudioInput {
+            override val sampleRate: Int = 48_000
+            @Volatile private var stopped = false
+            override fun read(buffer: ShortArray, count: Int): Int {
+                if (stopped) return -1
+                val idx = framesSent.incrementAndGet()
+                if (idx <= 8) {
+                    buffer.fill(16_000, 0, count)
+                    Thread.sleep(10)
+                    return count
+                }
+                // Pause sending so the host mixer hits packet loss concealment instead of hard silence.
+                Thread.sleep(50)
+                return 0
+            }
+
+            override fun stopCapture() {
+                stopped = true
+            }
+
+            override fun close() {
+                stopped = true
+            }
+        }
+
+        val client = WirelessMicClientEngine(
+            hostAddressRaw = "127.0.0.1:${host.actualControlPort}",
+            pairingCode = host.currentPairingCode,
+            singerName = "DropPhone",
+            audioInputFactory = { burstThenDropInput },
+            onStateChanged = {},
+        )
+
+        try {
+            client.start()
+            assertTrue(
+                "Expected host mixer to output smooth fade-to-zero concealment frame on packet drop",
+                concealmentObservedLatch.await(4, TimeUnit.SECONDS),
+            )
+        } finally {
+            client.stop()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun jitterBufferRecoversAfterSenderStallAndDropsOldOutOfOrderPackets() {
+        val jb = WirelessMicJitterBuffer(outputSampleRate = 48_000, minDelayMs = 20.0)
+        val out = FloatArray(480)
+        val frame = ShortArray(480) { 12_000 }
+
+        // Establish steady stream: 2 frames pre-roll + 4 frames played.
+        jb.push(frame, 480, 48_000, 0L, 0.0, 10.0)
+        repeat(2) { assertFalse(jb.read(out, 480)) }
+        for (i in 1..4) {
+            jb.push(frame, 480, 48_000, i * 480L, i * 10.0, 10.0 + i * 10.0)
+            assertTrue(jb.read(out, 480))
+        }
+        // Drain frame 4
+        assertTrue(jb.read(out, 480))
+
+        // Simulate a 50 ms sender capture stall (well within 450 ms capacity).
+        repeat(5) {
+            assertFalse(jb.read(out, 480))
+        }
+
+        // Sender resumes with frames 5..16 after the 50 ms stall; adaptive delay expands to ~70 ms
+        // (20 ms min + 50 ms observed jitter), then plays subsequent frames continuously.
+        var recoveredRealFrames = 0
+        for (i in 5..16) {
+            jb.push(frame, 480, 48_000, i * 480L, i * 10.0, 60.0 + i * 10.0)
+            if (jb.read(out, 480)) {
+                recoveredRealFrames++
+            }
+        }
+        assertTrue("Expected jitter estimate to reflect 50 ms stall, got ${jb.stats().jitterMs}", jb.stats().jitterMs >= 45f)
+        assertTrue("Expected jitter buffer to recover after sender stall, got $recoveredRealFrames", recoveredRealFrames >= 4)
+
+        // An ancient out-of-order packet (frame 1, well below highestWritten) must still be dropped without re-anchoring.
+        val lateBefore = jb.stats().latePackets
+        jb.push(frame, 480, 48_000, 480L, 10.0, 200.0)
+        assertEquals(lateBefore + 1, jb.stats().latePackets)
+    }
+
+    @Test
+    fun jitterBufferLatencyDoesNotDoubleCountFrameDuration() {
+        val jb = WirelessMicJitterBuffer(outputSampleRate = 48_000, minDelayMs = 20.0)
+        val frame = ShortArray(480) { 8_000 }
+        // 10 ms frame captured at t=100..110, arrives at t=115 (5 ms network one-way).
+        // Buffer starts with 20 ms pre-roll + 10 ms frame = 30 ms queued -> total 35 ms.
+        jb.push(frame, 480, 48_000, 0L, captureAtHostMs = 100.0, arrivalHostMs = 115.0)
+        assertEquals(35.0f, jb.stats().latencyMs, 0.5f)
+    }
+
+    @Test
+    fun clientFailsWithMicUnavailableWhenAudioReadReturnsError() {
+        val noOpOutput = object : MicAudioOutput {
+            override fun write(samples: ShortArray, count: Int) = Unit
+            override fun pause() = Unit
+            override fun close() = Unit
+        }
+        val host = WirelessMicHostEngine(
+            bindAddress = InetAddress.getByName("127.0.0.1"),
+            advertisedIp = "127.0.0.1",
+            hostName = "MicErrorUnit",
+            controlPort = 0,
+            audioUdpPort = 0,
+            discoveryUdpPort = -1,
+            audioOutputFactory = { noOpOutput },
+            onStateChanged = {},
+        )
+        assertTrue(host.start().running)
+
+        val reads = AtomicInteger(0)
+        val failingInput = object : MicAudioInput {
+            override val sampleRate: Int = 48_000
+            override fun read(buffer: ShortArray, count: Int): Int {
+                return if (reads.incrementAndGet() <= 2) {
+                    buffer.fill(1000, 0, count)
+                    Thread.sleep(10)
+                    count
+                } else {
+                    -6 // AudioRecord.ERROR_DEAD_OBJECT
+                }
+            }
+
+            override fun close() = Unit
+        }
+
+        val errLatch = CountDownLatch(1)
+        val stoppedLatch = CountDownLatch(1)
+        var gotError: WirelessMicError? = null
+        val client = WirelessMicClientEngine(
+            hostAddressRaw = "127.0.0.1:${host.actualControlPort}",
+            pairingCode = host.currentPairingCode,
+            singerName = "DeadMicPhone",
+            audioInputFactory = { failingInput },
+            onStateChanged = { st ->
+                if (st.phase == WirelessMicClientPhase.ERROR) {
+                    gotError = st.errorCode
+                    errLatch.countDown()
+                }
+            },
+            onStopped = { stoppedLatch.countDown() },
+        )
+
+        try {
+            client.start()
+            assertTrue("Client did not fail promptly on negative read()", errLatch.await(3, TimeUnit.SECONDS))
+            assertTrue("Client did not invoke onStopped()", stoppedLatch.await(3, TimeUnit.SECONDS))
+            assertEquals(WirelessMicError.MIC_UNAVAILABLE, gotError)
+        } finally {
+            client.stop()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun jitterBufferDropsAncientOutOfOrderPacketBeyondCapacityWithoutWipingBuffer() {
+        val jb = WirelessMicJitterBuffer(outputSampleRate = 48_000, minDelayMs = 20.0)
+        val out = FloatArray(480)
+        val frame = ShortArray(480) { 10_000 }
+
+        // Establish a 650 ms stream (> 450 ms ring capacity) with 3 live frames queued ahead.
+        jb.push(frame, 480, 48_000, 0L, 0.0, 10.0)
+        repeat(2) { assertFalse(jb.read(out, 480)) } // 20 ms pre-roll
+        for (i in 1..62) {
+            jb.push(frame, 480, 48_000, i * 480L, i * 10.0, 10.0 + i * 10.0)
+            assertTrue("Expected continuous audio at frame $i", jb.read(out, 480))
+        }
+        // Queue frames 63 and 64 without reading them yet (62, 63, 64 are buffered).
+        jb.push(frame, 480, 48_000, 63 * 480L, 630.0, 640.0)
+        jb.push(frame, 480, 48_000, 64 * 480L, 640.0, 650.0)
+
+        val lateBefore = jb.stats().latePackets
+        val concealedBefore = jb.stats().concealedMs
+
+        // Push an ancient packet > 450 ms behind readCursor (frame 1 while cursor is at frame 62).
+        jb.push(frame, 480, 48_000, 480L, 10.0, 655.0)
+        assertEquals(lateBefore + 1, jb.stats().latePackets)
+
+        // Buffered live frames 62..64 must still play out cleanly with no buffer wipe or concealment.
+        repeat(3) { idx ->
+            assertTrue("Buffered live frame $idx was wiped by ancient out-of-order packet", jb.read(out, 480))
+            assertTrue(out.all { it > 0.25f })
+        }
+        assertEquals(concealedBefore, jb.stats().concealedMs, 1e-6)
+    }
+
+    @Test
+    fun hostEngineTracksIsRunningAndNotifiesImmediatelyOnClientMicFailure() {
+        val noOpOutput = object : MicAudioOutput {
+            override fun write(samples: ShortArray, count: Int) = Unit
+            override fun pause() = Unit
+            override fun close() = Unit
+        }
+        val singerJoined = CountDownLatch(1)
+        val singerRemoved = CountDownLatch(1)
+        val sawSinger = AtomicBoolean(false)
+        val host = WirelessMicHostEngine(
+            bindAddress = InetAddress.getByName("127.0.0.1"),
+            advertisedIp = "127.0.0.1",
+            hostName = "RunningStateUnit",
+            controlPort = 0,
+            audioUdpPort = 0,
+            discoveryUdpPort = -1,
+            audioOutputFactory = { noOpOutput },
+            onStateChanged = { st ->
+                if (st.singers.isNotEmpty()) {
+                    sawSinger.set(true)
+                    singerJoined.countDown()
+                } else if (sawSinger.get() && st.running) {
+                    singerRemoved.countDown()
+                }
+            },
+        )
+        assertFalse(host.isRunning)
+        assertTrue(host.start().running)
+        assertTrue(host.isRunning)
+
+        val reads = AtomicInteger(0)
+        val shortLivedInput = object : MicAudioInput {
+            override val sampleRate: Int = 48_000
+            override fun read(buffer: ShortArray, count: Int): Int {
+                return if (reads.incrementAndGet() <= 5) {
+                    buffer.fill(1000, 0, count)
+                    Thread.sleep(10)
+                    count
+                } else {
+                    -6
+                }
+            }
+
+            override fun close() = Unit
+        }
+
+        val client = WirelessMicClientEngine(
+            hostAddressRaw = "127.0.0.1:${host.actualControlPort}",
+            pairingCode = host.currentPairingCode,
+            singerName = "ByePhone",
+            audioInputFactory = { shortLivedInput },
+            onStateChanged = {},
+        )
+        try {
+            client.start()
+            assertTrue("Singer did not join host", singerJoined.await(3, TimeUnit.SECONDS))
+            // Should be removed promptly via TYPE_BYE (< 2 s), well before the 4 s idle timeout.
+            assertTrue("Host did not remove singer promptly via TYPE_BYE", singerRemoved.await(2, TimeUnit.SECONDS))
+        } finally {
+            client.stop()
+            host.stop()
+            assertFalse(host.isRunning)
+        }
+    }
+}

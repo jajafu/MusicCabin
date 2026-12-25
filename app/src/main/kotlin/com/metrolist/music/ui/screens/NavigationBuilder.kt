@@ -398,6 +398,31 @@ fun NavGraphBuilder.navigationBuilder(
         AuthorizeTvScreen(navController, initialAddress = it.arguments?.getString("host").orEmpty())
     }
 
+    composable(
+        route = "wireless_mic?host={host}&code={code}&mode={mode}",
+        arguments = listOf(
+            navArgument("host") {
+                type = NavType.StringType
+                defaultValue = ""
+            },
+            navArgument("code") {
+                type = NavType.StringType
+                defaultValue = ""
+            },
+            navArgument("mode") {
+                type = NavType.StringType
+                defaultValue = ""
+            },
+        ),
+    ) {
+        WirelessMicScreen(
+            navController = navController,
+            initialHost = it.arguments?.getString("host").orEmpty(),
+            initialCode = it.arguments?.getString("code").orEmpty(),
+            initialMode = it.arguments?.getString("mode").orEmpty(),
+        )
+    }
+
     composable("switch_channel") {
         LoginScreen(
             navController = navController,

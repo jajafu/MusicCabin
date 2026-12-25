@@ -27,6 +27,11 @@ What this fork adds on top of Metrolist. Full version history lives in [`changel
   - The head unit shows a QR code; scanning it with a phone opens the page (over a phone hotspot on the same local network). Pick photos on the phone, which compresses them and sends them straight to the frame with no USB drive. The same phone page has a "Song requests" tab: search songs, play next, add to the end of the queue, reorder or remove queued songs, and watch the now playing and upcoming queue refresh every 10 seconds.
   - GMS builds can be compiled with your own Google OAuth settings to read photos directly from your personal Drive; see the [Google Drive test guide](docs/photo-frame-google-drive-testing.zh-TW.md).
 
+- **Wireless microphone (App-to-App LAN)**:
+  - Works between two phones (including tablet-style Android car head units running the phone UI) as well as phone-to-Android TV on the same Wi-Fi or hotspot—no extra hardware or HTTPS certificates required.
+  - Host mode (Settings → Wireless microphone, Photo frame KTV / KTV 2 settings, TV sidebar, or TV frame settings) displays a QR code, LAN address, and rotatable 6-digit pairing code, accepts up to 4 simultaneous phones, mixes low-latency audio alongside playback, and provides master volume, noise gate, and per-singer volume/mute/remove controls.
+  - Mic mode on passenger phones discovers nearby hosts automatically on LAN (or joins via QR deep link / manual address + 6-digit code) and keeps singing active with the screen locked via a foreground microphone service.
+
 - **TV remote experience** (Google TV/Android TV):
   - A dedicated TV interface.
   - Like (heart button or long-press) and add-to-playlist from song rows (including the Queue) with the remote, plus a heart button on the now-playing bar.

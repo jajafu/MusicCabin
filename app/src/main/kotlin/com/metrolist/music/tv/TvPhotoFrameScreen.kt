@@ -12,11 +12,13 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -110,6 +112,7 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.MusicVideoQuality
 import com.metrolist.music.constants.MusicVideoQualityKey
 import com.metrolist.music.listentogether.RoomRole
+import com.metrolist.music.ui.screens.rememberWirelessMicActiveCount
 import com.metrolist.music.photo.FRAME_CONTROL_ICON_LIFT_DP
 import com.metrolist.music.photo.FRAME_ICON_BASELINE_DP
 import com.metrolist.music.photo.FRAME_ICON_BUTTON_BASELINE_DP
@@ -642,6 +645,7 @@ private fun FrameOverlayContent(
     val isCasting = connection?.service?.castConnectionHandler?.isCasting?.collectAsStateWithLifecycle()?.value == true
     val vocalReduction by VocalReductionController.enabled.collectAsStateWithLifecycle()
     val isMonoInput by VocalReductionController.monoInput.collectAsStateWithLifecycle()
+    val wirelessMicCount = rememberWirelessMicActiveCount()
     val role = LocalListenTogetherManager.current?.role?.collectAsStateWithLifecycle()?.value
     val ready = connection?.service?.isPlayerReady?.collectAsStateWithLifecycle()?.value == true
     val canControl = ready && metadata != null && role != RoomRole.GUEST
@@ -818,7 +822,7 @@ private fun FrameOverlayContent(
                     FrameIcon(R.drawable.add, tvLocalizedString(R.string.lyrics_offset_increase, R.string.lyrics_offset_increase_zh_tw), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(50) })
                 }
                 FrameIcon(
-                    icon = if (vocalReduction) R.drawable.mic_off else R.drawable.mic,
+                    icon = if (vocalReduction) R.drawable.voice_speak_off else R.drawable.voice_speak,
                     label = vocalToggleLabel,
                     uiScale = uiScale,
                     enabled = !isCasting,
@@ -858,6 +862,20 @@ private fun FrameOverlayContent(
                         uiScale = uiScale,
                         onFocused = { focusedLabel = it },
                         onClick = onOpenQualityPicker,
+                    )
+                }
+                if (wirelessMicCount >= 0) {
+                    val micLabel = if (wirelessMicCount == 0) {
+                        tvLocalizedString(R.string.wireless_mic_overlay_waiting, R.string.wireless_mic_overlay_waiting_zh_tw)
+                    } else {
+                        tvLocalizedString(R.string.wireless_mic_overlay_active, R.string.wireless_mic_overlay_active_zh_tw, wirelessMicCount)
+                    }
+                    TvFrameWirelessMicIcon(
+                        activeCount = wirelessMicCount,
+                        label = micLabel,
+                        uiScale = uiScale,
+                        onFocused = { focusedLabel = it },
+                        onClick = onSettings,
                     )
                 }
                 // Photo selection lives in the in-frame settings dialog; no shortcut here.
@@ -944,6 +962,53 @@ private fun FrameIcon(
             Modifier.size(FRAME_ICON_BASELINE_DP.dp * uiScale)
                 .offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp),
         )
+    }
+}
+
+@Composable
+private fun TvFrameWirelessMicIcon(
+    activeCount: Int,
+    label: String,
+    uiScale: Float,
+    onFocused: (String) -> Unit,
+    onClick: () -> Unit,
+) {
+    val active = activeCount > 0
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(FRAME_ICON_BUTTON_BASELINE_DP.dp * uiScale),
+    ) {
+        FrameIcon(
+            icon = if (active) R.drawable.mic else R.drawable.mic_off,
+            label = label,
+            uiScale = uiScale,
+            active = active,
+            dimmed = !active,
+            onFocused = onFocused,
+            onClick = onClick,
+        )
+        if (activeCount > 0) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = (2.dp * uiScale), end = (2.dp * uiScale))
+                    .size((15.dp * uiScale).coerceAtLeast(13.dp))
+                    .background(Color.White, CircleShape),
+            ) {
+                Text(
+                    text = activeCount.toString(),
+                    color = Color.Black,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize * (uiScale * 0.85f).coerceIn(0.75f, 1.25f),
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeight = TextUnit.Unspecified,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 

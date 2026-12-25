@@ -4,6 +4,7 @@ import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,6 +56,7 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.MusicVideoQuality
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.playback.audio.VocalReductionController
+import com.metrolist.music.ui.screens.rememberWirelessMicActiveCount
 import com.metrolist.music.ui.component.AutoResizeText
 import com.metrolist.music.ui.component.FontSizeRange
 import java.util.Date
@@ -103,6 +106,7 @@ internal fun FrameOverlayContent(
     val isCasting = connection?.service?.castConnectionHandler?.isCasting?.collectAsStateWithLifecycle()?.value == true
     val vocalReduction by VocalReductionController.enabled.collectAsStateWithLifecycle()
     val isMonoInput by VocalReductionController.monoInput.collectAsStateWithLifecycle()
+    val wirelessMicCount = rememberWirelessMicActiveCount()
     val role = LocalListenTogetherManager.current?.role?.collectAsStateWithLifecycle()?.value
     val ready = connection?.service?.isPlayerReady?.collectAsStateWithLifecycle()?.value == true
     val canControl = ready && metadata != null && role != RoomRole.GUEST
@@ -294,7 +298,7 @@ internal fun FrameOverlayContent(
                     }
                 }
                 FrameIcon(
-                    icon = if (vocalReduction) R.drawable.mic_off else R.drawable.mic,
+                    icon = if (vocalReduction) R.drawable.voice_speak_off else R.drawable.voice_speak,
                     label = vocalToggleLabel,
                     uiScale = uiScale,
                     enabled = !isCasting,
@@ -361,6 +365,29 @@ internal fun FrameOverlayContent(
                     }
                 }
                 extraControls()
+                if (wirelessMicCount >= 0) {
+                    val micLabel = if (wirelessMicCount == 0) {
+                        stringResource(
+                            if (isChinese) R.string.wireless_mic_overlay_waiting_zh_tw else R.string.wireless_mic_overlay_waiting,
+                        )
+                    } else {
+                        stringResource(
+                            if (isChinese) R.string.wireless_mic_overlay_active_zh_tw else R.string.wireless_mic_overlay_active,
+                            wirelessMicCount,
+                        )
+                    }
+                    FrameWirelessMicIcon(
+                        activeCount = wirelessMicCount,
+                        label = micLabel,
+                        uiScale = uiScale,
+                        textColor = textColor,
+                        clickable = showSettingsButton,
+                        onClick = {
+                            onUserInteraction()
+                            if (showSettingsButton) onSettings()
+                        },
+                    )
+                }
                 if (showSettingsButton) {
                     // Photo selection already lives in the in-frame settings sheet; no shortcut here.
                     FrameIcon(R.drawable.settings, stringResource(R.string.photo_frame_settings), uiScale, textColor = textColor) {
@@ -465,20 +492,86 @@ internal fun FrameIcon(
 }
 
 @Composable
+private fun FrameWirelessMicIcon(
+    activeCount: Int,
+    label: String,
+    uiScale: Float,
+    textColor: Color,
+    clickable: Boolean,
+    onClick: () -> Unit,
+) {
+    val active = activeCount > 0
+    val iconRes = if (active) R.drawable.mic else R.drawable.mic_off
+    val tint = if (active) {
+        Color.White
+    } else {
+        textColor.copy(alpha = (textColor.alpha * 0.55f).coerceIn(0f, 1f))
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(FRAME_ICON_BUTTON_BASELINE_DP.dp * uiScale),
+    ) {
+        if (clickable) {
+            IconButton(
+                onClick = onClick,
+                modifier = Modifier.size(FRAME_ICON_BUTTON_BASELINE_DP.dp * uiScale),
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = tint,
+                ),
+            ) {
+                Icon(
+                    painterResource(iconRes),
+                    label,
+                    Modifier.size(FRAME_ICON_BASELINE_DP.dp * uiScale)
+                        .offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp),
+                )
+            }
+        } else {
+            Icon(
+                painterResource(iconRes),
+                label,
+                tint = tint,
+                modifier = Modifier.size(FRAME_ICON_BASELINE_DP.dp * uiScale)
+                    .offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp),
+            )
+        }
+        if (activeCount > 0) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = (2.dp * uiScale), end = (2.dp * uiScale))
+                    .size((15.dp * uiScale).coerceAtLeast(13.dp))
+                    .background(Color.White, CircleShape),
+            ) {
+                Text(
+                    text = activeCount.toString(),
+                    color = Color.Black,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize * (uiScale * 0.85f).coerceIn(0.75f, 1.25f),
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeight = TextUnit.Unspecified,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun FrameQualityPill(
     text: String,
     uiScale: Float,
     textColor: Color,
     shadow: Shadow,
-    onClick: () -> Unit,
+    clickable: Boolean = true,
+    onClick: () -> Unit = {},
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = Color.Transparent,
-        contentColor = textColor,
-        modifier = Modifier.offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp),
-    ) {
+    val pillModifier = Modifier.offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp)
+    val content: @Composable () -> Unit = {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier.padding(
@@ -498,5 +591,23 @@ private fun FrameQualityPill(
                 maxLines = 1,
             )
         }
+    }
+    if (clickable) {
+        Surface(
+            onClick = onClick,
+            shape = RoundedCornerShape(10.dp),
+            color = Color.Transparent,
+            contentColor = textColor,
+            modifier = pillModifier,
+            content = content,
+        )
+    } else {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color.Transparent,
+            contentColor = textColor,
+            modifier = pillModifier,
+            content = content,
+        )
     }
 }

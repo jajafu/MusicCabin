@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.constants.LyricsS2tEnabledKey
+import com.metrolist.music.mic.WirelessMicController
 import com.metrolist.music.photo.FrameCatalogState
 import com.metrolist.music.photo.FrameError
 import com.metrolist.music.photo.FrameSettings
@@ -89,6 +90,8 @@ internal fun PhotoFrameSettingsPanel(
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var confirmClearReceived by rememberSaveable { mutableStateOf(false) }
     var transferOpen by rememberSaveable { mutableStateOf(false) }
+    var wirelessMicOpen by rememberSaveable { mutableStateOf(false) }
+    val wirelessMicCount = rememberWirelessMicActiveCount()
     val context = LocalContext.current
     val localSources = remember(state.sources, context) {
         state.sources.filterNot { FramePhotoReceiver.isImportedUri(context, it.uri) }
@@ -155,6 +158,38 @@ internal fun PhotoFrameSettingsPanel(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+            }
+            item {
+                Button(
+                    onClick = { wirelessMicOpen = !wirelessMicOpen },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    val micTitle = micLocalizedString(R.string.wireless_mic_title, R.string.wireless_mic_title_zh_tw)
+                    val micSummary = if (wirelessMicCount >= 0) {
+                        if (wirelessMicCount == 0) {
+                            micLocalizedString(R.string.wireless_mic_overlay_waiting, R.string.wireless_mic_overlay_waiting_zh_tw)
+                        } else {
+                            micLocalizedString(R.string.wireless_mic_overlay_active, R.string.wireless_mic_overlay_active_zh_tw, wirelessMicCount)
+                        }
+                    } else null
+                    Icon(painterResource(R.drawable.mic), contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (micSummary != null) "$micTitle · $micSummary" else micTitle)
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        painterResource(if (wirelessMicOpen) R.drawable.expand_less else R.drawable.expand_more),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            if (wirelessMicOpen) {
+                item {
+                    val wirelessMicHost by WirelessMicController.hostState.collectAsStateWithLifecycle()
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        WirelessMicHostSection(hostState = wirelessMicHost, compact = true)
                     }
                 }
             }

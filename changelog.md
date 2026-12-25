@@ -4,6 +4,24 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.27
+
+### 中文
+
+- 新增「**無線麥克風（App 對 App 區域網路收音）**」功能，支援手機與手機（含運行手機版介面的 Android 車機／平板）以及手機與 Android TV 之間在同一個 Wi-Fi 或熱點下連線開唱，無需額外硬體與 HTTPS 憑證：
+  - **主機接收端（車機／手機／TV）**：於「設定 → 無線麥克風」、相框 KTV／相框 KTV 2 設定面板、TV 側欄與 TV 相框設定新增「無線麥克風」入口，可一鍵開啟接收，顯示 QR 碼、區域網路位址與 6 位數配對碼（支援換新配對碼與錯誤次數鎖定）；最多支援 **4 支手機**同時連線，透過低延遲 `AudioTrack` 直接與音樂混音播音（不搶佔音樂焦點），並提供麥克風總音量、噪音閘門、個別歌手音量、靜音、移除與即時音量／延遲／網路狀態顯示；相框 KTV 與 MV KTV 待機／收音中亦會於控制列顯示即時麥克風狀態膠囊。
+  - **麥克風端（後座乘客手機）**：於「設定 → 無線麥克風」或掃描主機 QR 碼透過 `musiccabin://wireless_mic` 深層連結進入，支援區域網路自動搜尋「附近的主機」或手動輸入位址與 6 位數配對碼；以 `FOREGROUND_SERVICE_MICROPHONE` 前景服務維持鎖屏或切畫面不中斷收音，提供即時音量條、靜音切換、收音增益滑桿與延遲／抖動／封包遺失率監控。
+  - **低延遲傳輸架構**：參考 KeyUp 封包與緩衝設計，改採區域網路 UDP 10 ms 未壓縮單聲道 PCM 串流、自適應抖動緩衝（上限 150 ms＋滑順補包）、時脈同步估算與軟限幅混音；版本 code 353，無資料庫 schema 變更。
+- 調整相框 KTV／MV KTV 控制列圖示：將「無線麥克風」待機／收音狀態由文字膠囊改為麥克風圖示組（待機顯示淡色 `mic_off`、有人連線顯示亮白 `mic` 並附上人數角標），並將「人聲減弱／消除人聲」圖示（含相框 KTV 2 設定項目）改為側臉說話／斜線關閉圖示組（`voice_speak`／`voice_speak_off`）。
+
+### English
+
+- Added **Wireless Microphone (App-to-App LAN Mic)** support for singing between two phones (including tablet-style Android car head units running the phone UI) as well as phone-to-Android TV over the same Wi-Fi network or hotspot, with no extra hardware or HTTPS certificate setup required:
+  - **Host receiver (car head unit / phone / TV)**: Accessible from Settings → Wireless microphone, Photo Frame KTV / Photo Frame KTV 2 settings, TV sidebar, and TV Photo Frame settings; displays a QR code, LAN address, and rotatable 6-digit pairing code (with wrong-attempt lockout). Accepts up to **4 simultaneous phones**, mixes via a low-latency `AudioTrack` alongside music without stealing audio focus, and offers master volume, noise gate, per-singer volume/mute/remove controls, live level/latency/quality telemetry, and a compact KTV overlay status pill while active.
+  - **Microphone sender (passenger phone)**: Open Settings → Wireless microphone or scan the host QR code via the `musiccabin://wireless_mic` deep link; supports automatic LAN host discovery ("Nearby hosts") or manual address/code entry, runs in a `FOREGROUND_SERVICE_MICROPHONE` foreground service so singing continues with the screen locked, and provides a live level meter, mute toggle, mic gain slider, and latency/jitter/loss telemetry.
+  - **Low-latency transport**: Inspired by KeyUp's packet and jitter buffer design, streams 10 ms mono PCM over LAN UDP with an adaptive jitter buffer (capped at 150 ms with smooth concealment), host clock offset estimation, and soft-clipped mixing; version code 353, no database schema change.
+- Updated Photo Frame KTV / MV KTV overlay icons: replaced the wireless microphone status pill with the microphone icon pair (dimmed `mic_off` when waiting, bright `mic` with a connected count badge when active) and switched vocal reduction (including the Photo Frame V2 setting item) to a side-profile speaking-face icon pair (`voice_speak` / `voice_speak_off`).
+
 ## 13.8.26
 
 ### 中文

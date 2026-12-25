@@ -35,6 +35,7 @@ import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.Material3SettingsGroup
 import com.metrolist.music.ui.component.Material3SettingsItem
 import com.metrolist.music.ui.component.ReleaseNotesCard
+import com.metrolist.music.ui.screens.micLocalizedString
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.Updater
 import androidx.compose.runtime.remember
@@ -94,6 +95,12 @@ fun SettingsScreen(
                     icon = painterResource(R.drawable.play),
                     title = { Text(stringResource(R.string.player_and_audio)) },
                     onClick = { navController.navigate("settings/player") }
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.mic),
+                    title = { Text(micLocalizedString(R.string.wireless_mic_title, R.string.wireless_mic_title_zh_tw)) },
+                    description = { Text(micLocalizedString(R.string.wireless_mic_subtitle, R.string.wireless_mic_subtitle_zh_tw)) },
+                    onClick = { navController.navigate("wireless_mic") }
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.language),

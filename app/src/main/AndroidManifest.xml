@@ -88,6 +88,7 @@
 
                 <data android:scheme="musiccabin" />
                 <data android:host="authorize_tv" />
+                <data android:host="wireless_mic" />
             </intent-filter>
 
             <!-- Youtube filter -->
@@ -396,6 +397,16 @@
 
         <service
             android:name=".recognition.RecognitionForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <service
+            android:name=".mic.WirelessMicHostService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <service
+            android:name=".mic.WirelessMicSenderService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
 

@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.Image
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
+import com.metrolist.music.mic.WirelessMicController
 import com.metrolist.music.photo.FrameCatalogState
 import com.metrolist.music.constants.LyricsS2tEnabledKey
 import com.metrolist.music.photo.FrameError
@@ -44,6 +45,9 @@ import com.metrolist.music.photo.v2.drive.DriveProbeState
 import com.metrolist.music.playback.audio.VocalReductionController
 import com.metrolist.music.ui.component.Material3SettingsGroup
 import com.metrolist.music.ui.component.Material3SettingsItem
+import com.metrolist.music.ui.screens.WirelessMicHostSection
+import com.metrolist.music.ui.screens.micLocalizedString
+import com.metrolist.music.ui.screens.rememberWirelessMicActiveCount
 import com.metrolist.music.utils.rememberPreference
 import kotlin.math.roundToInt
 
@@ -75,6 +79,8 @@ internal fun PhotoFrameV2SettingsPanel(
     var confirmClearReceived by rememberSaveable { mutableStateOf(false) }
     var confirmDisconnect by rememberSaveable { mutableStateOf(false) }
     var transferOpen by rememberSaveable { mutableStateOf(false) }
+    var wirelessMicOpen by rememberSaveable { mutableStateOf(false) }
+    val wirelessMicCount = rememberWirelessMicActiveCount()
     val (lyricsS2tEnabled, onLyricsS2tEnabledChange) = rememberPreference(LyricsS2tEnabledKey, defaultValue = true)
     val vocalReduction by VocalReductionController.enabled.collectAsStateWithLifecycle()
     val isMonoInput by VocalReductionController.monoInput.collectAsStateWithLifecycle()
@@ -165,6 +171,36 @@ internal fun PhotoFrameV2SettingsPanel(
                     }
                 }
                 if (source == FrameV2Source.LOCAL && error != null) item { FrameSettingsError(stringResource(frameErrorMessage(error))) }
+                item {
+                    val micTitle = micLocalizedString(R.string.wireless_mic_title, R.string.wireless_mic_title_zh_tw)
+                    val micSummary = if (wirelessMicCount >= 0) {
+                        if (wirelessMicCount == 0) {
+                            micLocalizedString(R.string.wireless_mic_overlay_waiting, R.string.wireless_mic_overlay_waiting_zh_tw)
+                        } else {
+                            micLocalizedString(R.string.wireless_mic_overlay_active, R.string.wireless_mic_overlay_active_zh_tw, wirelessMicCount)
+                        }
+                    } else null
+                    FilledTonalButton(
+                        onClick = { wirelessMicOpen = !wirelessMicOpen },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.mic), contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (micSummary != null) "$micTitle · $micSummary" else micTitle, modifier = Modifier.weight(1f))
+                        Icon(
+                            painterResource(if (wirelessMicOpen) R.drawable.expand_less else R.drawable.expand_more),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    if (wirelessMicOpen) {
+                        val wirelessMicHost by WirelessMicController.hostState.collectAsStateWithLifecycle()
+                        Spacer(Modifier.height(12.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            WirelessMicHostSection(hostState = wirelessMicHost, compact = true)
+                        }
+                    }
+                }
                 item {
                     // Collapsed by default so Display settings stay immediately reachable;
                     // tapping expands the QR code and received-photo management.
@@ -314,7 +350,7 @@ internal fun PhotoFrameV2SettingsPanel(
                                     },
                                 ),
                                 Material3SettingsItem(
-                                    icon = painterResource(R.drawable.mic),
+                                    icon = painterResource(if (vocalReduction) R.drawable.voice_speak_off else R.drawable.voice_speak),
                                     title = { Text(frameV2String(FrameV2Text.VocalReduction)) },
                                     description = { Text(vocalDescription) },
                                     enabled = !isCasting,

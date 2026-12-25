@@ -50,6 +50,7 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.AdaptiveScaleMaxKey
 import com.metrolist.music.constants.AutoOpenPhotoFrameKey
 import com.metrolist.music.constants.LyricsS2tEnabledKey
+import com.metrolist.music.mic.WirelessMicController
 import com.metrolist.music.photo.FramePhotoQrCode
 import com.metrolist.music.photo.FramePhotoReceiver
 import com.metrolist.music.playback.audio.VocalReductionController
@@ -59,7 +60,7 @@ import com.metrolist.music.ui.component.uiScaleLabel
 import com.metrolist.music.ui.screens.frameErrorMessage
 import com.metrolist.music.utils.rememberPreference
 
-private enum class TvFrameSettingsPage { LOCAL, TRANSFER, DISPLAY }
+private enum class TvFrameSettingsPage { LOCAL, TRANSFER, MIC, DISPLAY }
 
 @Composable
 internal fun TvPhotoFrameSettingsPanel(
@@ -99,6 +100,11 @@ internal fun TvPhotoFrameSettingsPanel(
     )
     val vocalReduction by VocalReductionController.enabled.collectAsStateWithLifecycle()
     val isMonoInput by VocalReductionController.monoInput.collectAsStateWithLifecycle()
+    val wirelessMicHost = if (page == TvFrameSettingsPage.MIC) {
+        WirelessMicController.hostState.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
     val isCasting = LocalPlayerConnection.current?.service?.castConnectionHandler?.isCasting?.collectAsStateWithLifecycle()?.value == true
     val vocalDescription = when {
         isCasting -> tvLocalizedString(R.string.photo_frame_vocal_reduction_cast_hint, R.string.photo_frame_vocal_reduction_cast_hint_zh_tw)
@@ -113,7 +119,7 @@ internal fun TvPhotoFrameSettingsPanel(
         runCatching { firstTabFocus.requestFocus() }
     }
     LaunchedEffect(source) {
-        if (page != TvFrameSettingsPage.DISPLAY) {
+        if (page != TvFrameSettingsPage.DISPLAY && page != TvFrameSettingsPage.MIC) {
             page = if (source == TvPhotoFrameViewModel.Source.TRANSFER) TvFrameSettingsPage.TRANSFER
                 else TvFrameSettingsPage.LOCAL
         }
@@ -154,6 +160,13 @@ internal fun TvPhotoFrameSettingsPanel(
                         SettingsPageButton(tvLocalizedString(R.string.tv_photo_pair_title, R.string.tv_photo_pair_title_zh_tw),
                             R.drawable.upload, page == TvFrameSettingsPage.TRANSFER) {
                             page = TvFrameSettingsPage.TRANSFER
+                        }
+                        SettingsPageButton(
+                            tvLocalizedString(R.string.wireless_mic_title, R.string.wireless_mic_title_zh_tw),
+                            R.drawable.mic,
+                            page == TvFrameSettingsPage.MIC,
+                        ) {
+                            page = TvFrameSettingsPage.MIC
                         }
                         SettingsPageButton(stringResource(R.string.photo_frame_display),
                             R.drawable.settings, page == TvFrameSettingsPage.DISPLAY) { page = TvFrameSettingsPage.DISPLAY }
@@ -277,6 +290,9 @@ internal fun TvPhotoFrameSettingsPanel(
                                         Text(tvLocalizedString(R.string.tv_photo_pair_clear, R.string.tv_photo_pair_clear_zh_tw))
                                     }
                                 }
+                            }
+                            TvFrameSettingsPage.MIC -> {
+                                wirelessMicHost?.let { tvWirelessMicHostItems(it) }
                             }
                             TvFrameSettingsPage.DISPLAY -> {
                                 item { Text(stringResource(R.string.photo_frame_interval), style = MaterialTheme.typography.titleMedium) }
@@ -480,6 +496,6 @@ private fun ConfirmClearDialog(title: String, message: String, onDismiss: () -> 
     )
 }
 
-private val TvFrameButtonShape: Shape = RoundedCornerShape(12.dp)
+internal val TvFrameButtonShape: Shape = RoundedCornerShape(12.dp)
 
-private fun Modifier.tvFrameFocus(): Modifier = tvFocusRing(shape = TvFrameButtonShape)
+internal fun Modifier.tvFrameFocus(): Modifier = tvFocusRing(shape = TvFrameButtonShape)
