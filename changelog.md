@@ -4,6 +4,32 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.31
+
+### 中文
+
+- 強化「**無線麥克風**」主機端即時人聲美聲 DSP 與空間殘響預設（零額外乾聲延遲、零記憶體配置熱路徑，維持近距離防嘯叫安全餘裕）：
+  - **新增 4 種即時「人聲美聲風格（`WirelessMicVocalPreset`）」**：
+    - **自然原音**：保留原始人聲，提供基礎清晰度與響度平衡。
+    - **錄音室美聲（預設）**：二階 Butterworth 85 Hz 高通（濾除車廂低頻轟鳴）、胸腔低頻加厚（185 Hz）、車廂悶聲消除（420 Hz 衰減）、人聲臨場感提亮（2.8 kHz）與柔順空氣感高頻，搭配即時**動態去齒音（6.5 kHz 零相位帶通減法）**與**偶次諧波暖聲激勵器（附 25 Hz 去直流）**，讓手機收音也能呈現貼耳飽滿的錄音室質感。
+    - **磁性暖聲**：強化 160 Hz 胸腔磁性厚度、柔化高頻刺耳感並提高暖聲激勵與電台級平滑壓縮，特別適合車內深沉／菸嗓歡唱。
+    - **清亮通透**：115 Hz 俐落低切、深層去悶（380 Hz）與清亮高頻（3.1 kHz／6.5 kHz）並加強去齒音，輕鬆穿透伴奏不糊聲。
+  - **擴充空間殘響並升級混響清澈度（`WirelessMicKtvEffect`）**：在原有「KTV 包廂／經典回音／演唱會」之外，將空間模式標題調整為「空間殘響與回音（關閉）」並新增無彈跳回音的**錄音棚（緊實自然室感）**與**暖聲殘響（細膩板式人聲尾韻）**共 6 種空間模式，於殘響輸入加入 220 Hz Abbey Road 式高通濾波避免低頻胸聲讓殘響變混濁，且切換模式關閉殘響／回音時自動清空延遲緩衝避免殘留舊尾音；所有美聲風格與空間模式皆同步支援手機／車機主機頁、相框 KTV／相框 KTV 2 設定面板與 Android TV 介面；版本 code 357，無資料庫 schema 變更。
+- 最佳化 **Android TV 相框 KTV** 控制列圖示排版：縮小 TV 控制列按鈕間距與內距並加入依螢幕寬度自動單排收斂機制，即使同時顯示歌詞微調、人聲消除、MV 切換、畫質標籤與無線麥克風等全部按鈕，也能穩定維持在單排不擠落至第二排。
+- 記憶**相框 KTV**（含相框 KTV、相框 KTV 2 與 Android TV 相框 KTV）的照片輪播／MV 影片播放模式：切換為影片模式後，退出回上一頁或重新開啟 App 再進入相框 KTV 時，會保持上次選擇的模式而不自動重置回相片模式；離開相框頁面時仍正常釋放視訊解碼。
+
+### English
+
+- Enhanced **Wireless Microphone** real-time vocal beauty DSP and studio space presets (zero added dry-vocal latency, zero-allocation hot path, preserving anti-howling margin):
+  - **4 real-time Vocal Beauty Presets (`WirelessMicVocalPreset`)**:
+    - **Natural**: Clean, uncolored baseline voice with gentle clarity and vocal leveling.
+    - **Studio Vocal (default)**: 2nd-order 85 Hz Butterworth high-pass (cabin rumble cut), 185 Hz chest warmth, 420 Hz cabin boxiness de-mud cut, 2.8 kHz presence lift, silky air shelf, real-time **dynamic de-esser (6.5 kHz bandpass subtraction)**, and a **DC-blocked even-order warm harmonic exciter** for intimate studio condenser fullness on handheld phones.
+    - **Warm Magnetic**: Rich 160 Hz chest body, velvety high-shelf rolloff, stronger tube-style warmth, and smooth broadcast compression tailored for deep or smoky vocals in cars.
+    - **Bright Clear**: Tight 115 Hz high-pass, deeper 380 Hz de-mud cleanup, crisp 3.1 kHz presence & 6.5 kHz air boost, and strong sibilance control to cut cleanly through backing music.
+  - **Expanded space reverb presets & cleaner reverb tail (`WirelessMicKtvEffect`)**: Added **Studio** (tight, dense room ambience with zero karaoke slapback) and **Warm Plate** (silky vocal plate reverb with zero slapback) alongside Off, KTV Room, Classic Echo, and Concert Hall (relabeled section to **Reverb & echo**), plus a 220 Hz Abbey Road high-pass filter on the reverb send and automatic delay-line clearing when switching out of echo/reverb modes so stale tails never replay. Available across Phone/Car host UI, Photo Frame KTV / KTV 2 settings, and Android TV; version code 357, no database schema change.
+- Tightened **Android TV Photo Frame KTV** control-row icon spacing and button padding with an automatic single-row width fit guard so all toolbar controls (lyrics offset, vocal reduction, MV toggle, resolution pill, wireless mic badge, settings, and hide) stay comfortably on one row without wrapping onto a second line.
+- Persisted the **Photo Frame KTV** Photo slideshow / MV video mode selection across Photo frame KTV, Photo frame KTV 2, and Android TV Photo frame KTV: switching to MV mode is now remembered when navigating back and returning or restarting the app, while leaving the frame screen still releases video decoding cleanly.
+
 ## 13.8.30
 
 ### 中文

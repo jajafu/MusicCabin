@@ -76,6 +76,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -95,6 +96,7 @@ import com.metrolist.music.mic.WirelessMicHostEngine
 import com.metrolist.music.mic.WirelessMicHostState
 import com.metrolist.music.mic.WirelessMicKtvEffect
 import com.metrolist.music.mic.WirelessMicNetUtils
+import com.metrolist.music.mic.WirelessMicVocalPreset
 import com.metrolist.music.photo.FramePhotoQrCode
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.InfoLabel
@@ -772,13 +774,56 @@ internal fun WirelessMicHostSection(
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = micLocalizedString(
+                R.string.wireless_mic_vocal_preset,
+                R.string.wireless_mic_vocal_preset_zh_tw,
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        val vocalPresetPairs = listOf(
+            listOf(WirelessMicVocalPreset.NATURAL, WirelessMicVocalPreset.STUDIO),
+            listOf(WirelessMicVocalPreset.WARM_MAGNETIC, WirelessMicVocalPreset.BRIGHT_CLEAR),
+        )
+        vocalPresetPairs.forEach { rowPresets ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowPresets.forEach { preset ->
+                    FilterChip(
+                        selected = hostState.vocalPreset == preset,
+                        onClick = { WirelessMicController.setHostVocalPreset(preset) },
+                        label = {
+                            Text(
+                                text = vocalPresetLabel(preset),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+        if (!compact) {
+            Text(
+                text = vocalPresetDescription(hostState.vocalPreset),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = micLocalizedString(
                 R.string.wireless_mic_ktv_effect,
                 R.string.wireless_mic_ktv_effect_zh_tw,
             ),
             style = MaterialTheme.typography.bodyMedium,
         )
         val effectPairs = listOf(
-            listOf(WirelessMicKtvEffect.OFF, WirelessMicKtvEffect.KTV_ROOM),
+            listOf(WirelessMicKtvEffect.OFF, WirelessMicKtvEffect.STUDIO),
+            listOf(WirelessMicKtvEffect.WARM_PLATE, WirelessMicKtvEffect.KTV_ROOM),
             listOf(WirelessMicKtvEffect.CLASSIC_ECHO, WirelessMicKtvEffect.CONCERT_HALL),
         )
         effectPairs.forEach { rowEffects ->
@@ -794,6 +839,7 @@ internal fun WirelessMicHostSection(
                             Text(
                                 text = ktvEffectLabel(effect),
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         },
                         modifier = Modifier.weight(1f),
@@ -1057,8 +1103,26 @@ internal fun rememberWirelessMicActiveCount(): Int {
 }
 
 @Composable
+internal fun vocalPresetLabel(preset: WirelessMicVocalPreset): String = when (preset) {
+    WirelessMicVocalPreset.NATURAL -> micLocalizedString(R.string.wireless_mic_vocal_preset_natural, R.string.wireless_mic_vocal_preset_natural_zh_tw)
+    WirelessMicVocalPreset.STUDIO -> micLocalizedString(R.string.wireless_mic_vocal_preset_studio, R.string.wireless_mic_vocal_preset_studio_zh_tw)
+    WirelessMicVocalPreset.WARM_MAGNETIC -> micLocalizedString(R.string.wireless_mic_vocal_preset_warm, R.string.wireless_mic_vocal_preset_warm_zh_tw)
+    WirelessMicVocalPreset.BRIGHT_CLEAR -> micLocalizedString(R.string.wireless_mic_vocal_preset_bright, R.string.wireless_mic_vocal_preset_bright_zh_tw)
+}
+
+@Composable
+internal fun vocalPresetDescription(preset: WirelessMicVocalPreset): String = when (preset) {
+    WirelessMicVocalPreset.NATURAL -> micLocalizedString(R.string.wireless_mic_vocal_preset_natural_desc, R.string.wireless_mic_vocal_preset_natural_desc_zh_tw)
+    WirelessMicVocalPreset.STUDIO -> micLocalizedString(R.string.wireless_mic_vocal_preset_studio_desc, R.string.wireless_mic_vocal_preset_studio_desc_zh_tw)
+    WirelessMicVocalPreset.WARM_MAGNETIC -> micLocalizedString(R.string.wireless_mic_vocal_preset_warm_desc, R.string.wireless_mic_vocal_preset_warm_desc_zh_tw)
+    WirelessMicVocalPreset.BRIGHT_CLEAR -> micLocalizedString(R.string.wireless_mic_vocal_preset_bright_desc, R.string.wireless_mic_vocal_preset_bright_desc_zh_tw)
+}
+
+@Composable
 internal fun ktvEffectLabel(effect: WirelessMicKtvEffect): String = when (effect) {
     WirelessMicKtvEffect.OFF -> micLocalizedString(R.string.wireless_mic_ktv_effect_off, R.string.wireless_mic_ktv_effect_off_zh_tw)
+    WirelessMicKtvEffect.STUDIO -> micLocalizedString(R.string.wireless_mic_ktv_effect_studio, R.string.wireless_mic_ktv_effect_studio_zh_tw)
+    WirelessMicKtvEffect.WARM_PLATE -> micLocalizedString(R.string.wireless_mic_ktv_effect_plate, R.string.wireless_mic_ktv_effect_plate_zh_tw)
     WirelessMicKtvEffect.KTV_ROOM -> micLocalizedString(R.string.wireless_mic_ktv_effect_room, R.string.wireless_mic_ktv_effect_room_zh_tw)
     WirelessMicKtvEffect.CLASSIC_ECHO -> micLocalizedString(R.string.wireless_mic_ktv_effect_echo, R.string.wireless_mic_ktv_effect_echo_zh_tw)
     WirelessMicKtvEffect.CONCERT_HALL -> micLocalizedString(R.string.wireless_mic_ktv_effect_hall, R.string.wireless_mic_ktv_effect_hall_zh_tw)

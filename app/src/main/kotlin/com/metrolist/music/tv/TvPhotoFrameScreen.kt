@@ -114,9 +114,6 @@ import com.metrolist.music.constants.MusicVideoQualityKey
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.ui.screens.rememberWirelessMicActiveCount
 import com.metrolist.music.photo.FRAME_CONTROL_ICON_LIFT_DP
-import com.metrolist.music.photo.FRAME_ICON_BASELINE_DP
-import com.metrolist.music.photo.FRAME_ICON_BUTTON_BASELINE_DP
-import com.metrolist.music.photo.FRAME_ICON_SPACING_DP
 import com.metrolist.music.photo.FRAME_ROW_SPACING_DP
 import com.metrolist.music.photo.FRAME_TEXT_BASELINE_SCALE
 import com.metrolist.music.photo.FrameLyricsOverlay
@@ -134,6 +131,7 @@ import com.metrolist.music.photo.TvFrameBottomProgressOverlay
 import com.metrolist.music.photo.TvFrameSeekRequest
 import com.metrolist.music.photo.frameLyricsBottomClearance
 import com.metrolist.music.photo.rememberFrameProgressDurationMs
+import com.metrolist.music.photo.rememberPhotoFrameMvMode
 import com.metrolist.music.playback.audio.VocalReductionController
 import com.metrolist.music.ui.component.AutoResizeText
 import com.metrolist.music.ui.component.FontSizeRange
@@ -147,6 +145,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val VIDEO_RENDER_TOKEN_TV_FRAME = "tv_photo_frame"
+private const val TV_FRAME_ICON_BUTTON_BASELINE_DP = 36f
+private const val TV_FRAME_ICON_BASELINE_DP = 29f
+private const val TV_FRAME_ICON_SPACING_DP = 1f
+private const val TV_FRAME_QUALITY_PILL_ESTIMATE_DP = 60f
 
 @Composable
 fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hiltViewModel()) {
@@ -161,7 +163,7 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
     var showMediaBrowser by rememberSaveable { mutableStateOf(false) }
     var showControls by rememberSaveable { mutableStateOf(true) }
     var showLyricsPicker by rememberSaveable { mutableStateOf(false) }
-    var mvMode by rememberSaveable { mutableStateOf(false) }
+    val (mvModeLoaded, mvMode, setMvMode) = rememberPhotoFrameMvMode()
     var showQualityDialog by rememberSaveable { mutableStateOf(false) }
     val (musicVideoQuality, onMusicVideoQualityChange) = rememberEnumPreference(
         MusicVideoQualityKey,
@@ -369,8 +371,8 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
         }
         val fade = remember { Animatable(0f) }
 
-        LaunchedEffect(session, width, height, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, mvMode) {
-            if (mvMode || uris.isEmpty() || !foreground || showSettings || showMediaBrowser) return@LaunchedEffect
+        LaunchedEffect(session, width, height, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, mvModeLoaded, mvMode) {
+            if (!mvModeLoaded || mvMode || uris.isEmpty() || !foreground || showSettings || showMediaBrowser) return@LaunchedEffect
             val playback = PhotoFramePlayback<coil3.Image>(
                 load = { uri ->
                     val photoUri = uri.toUri()
@@ -440,7 +442,7 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
                 if (!videoFrameVisible) {
                     FrameCoverFallback(frameMetadata?.thumbnailUrl, ContentScale.Fit)
                 }
-            } else {
+            } else if (mvModeLoaded) {
                 if (showCoverFallback) FrameCoverFallback(frameMetadata?.thumbnailUrl, scale)
                 FrameSlideDisplay(slides.current, isLandscape, scale)
                 slides.incoming?.let { incoming ->
@@ -512,12 +514,13 @@ fun TvPhotoFrameScreen(onExit: () -> Unit, viewModel: TvPhotoFrameViewModel = hi
                         viewModel.updateSettings(current.copy(showLyrics = true))
                     },
                     onToggleMvMode = {
-                        mvMode = !mvMode
-                        if (!mvMode) showQualityDialog = false
+                        val next = !mvMode
+                        setMvMode(next)
+                        if (!next) showQualityDialog = false
                     },
                     onOpenQualityPicker = { showQualityDialog = true },
                 )
-                if (!mvMode) {
+                if (mvModeLoaded && !mvMode) {
                     val shownError = displayError
                     if (shownError != null) Text(stringResource(frameErrorMessage(shownError)), color = Color.White, style = MaterialTheme.typography.bodySmall)
                     else if (exhaustedAlarm) Text(stringResource(R.string.photo_frame_unreadable), color = Color.White)
@@ -781,114 +784,128 @@ private fun FrameOverlayContent(
             }
         }
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(FRAME_ICON_SPACING_DP.dp * uiScale),
-                verticalArrangement = Arrangement.spacedBy(FRAME_ROW_SPACING_DP.dp * uiScale),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                FrameIcon(R.drawable.skip_previous, stringResource(R.string.photo_frame_previous), uiScale, enabled = canControl && canPrevious, onFocused = { focusedLabel = it }) { connection?.seekToPrevious() }
-                FrameIcon(
-                    if (isPlaying) R.drawable.pause else R.drawable.play,
-                    stringResource(if (isPlaying) R.string.photo_frame_pause else R.string.photo_frame_play),
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val showQualityPill = mvMode && metadata?.isVideoSong == true
+                val showMicIcon = wirelessMicCount >= 0
+                val iconCount = 10 + (if (showLyrics) 2 else 0) + (if (showMicIcon) 1 else 0)
+                val itemCount = iconCount + (if (showQualityPill) 1 else 0)
+                val estimatedBaselineWidth =
+                    iconCount * TV_FRAME_ICON_BUTTON_BASELINE_DP +
+                        (if (showQualityPill) TV_FRAME_QUALITY_PILL_ESTIMATE_DP else 0f) +
+                        ((itemCount - 1).coerceAtLeast(0) * TV_FRAME_ICON_SPACING_DP)
+                val controlScale = minOf(
                     uiScale,
-                    enabled = canControl,
-                    autoFocus = canControl && !suppressAutoFocus,
-                    focusRequester = if (canControl) primaryFocusRequester else null,
-                    onFocused = { focusedLabel = it },
-                ) { connection?.togglePlayPause() }
-                FrameIcon(R.drawable.skip_next, stringResource(R.string.photo_frame_next), uiScale, enabled = canControl && canNext, onFocused = { focusedLabel = it }) { connection?.seekToNext() }
-                FrameIcon(R.drawable.arrow_back, stringResource(R.string.photo_frame_previous_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onPreviousPhoto)
-                FrameIcon(R.drawable.arrow_forward, stringResource(R.string.photo_frame_next_photo), uiScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onNextPhoto)
-                FrameIcon(
-                    icon = R.drawable.lyrics,
-                    label = if (showLyrics) {
-                        stringResource(R.string.switch_lyrics_source)
-                    } else {
-                        tvLocalizedString(
-                            R.string.photo_frame_show_lyrics_action,
-                            R.string.photo_frame_show_lyrics_action_zh_tw,
-                        )
-                    },
-                    uiScale = uiScale,
-                    enabled = if (showLyrics) canControl else true,
-                    active = showLyrics,
-                    dimmed = !showLyrics,
-                    onFocused = { focusedLabel = it },
-                    onClick = { if (showLyrics) onSwitchLyrics() else onShowLyrics() },
+                    (maxWidth.value / estimatedBaselineWidth).coerceAtMost(uiScale).coerceAtLeast(0.65f),
                 )
-                if (showLyrics) {
-                    FrameIcon(R.drawable.remove, tvLocalizedString(R.string.lyrics_offset_decrease, R.string.lyrics_offset_decrease_zh_tw), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(-50) })
-                    FrameIcon(R.drawable.add, tvLocalizedString(R.string.lyrics_offset_increase, R.string.lyrics_offset_increase_zh_tw), uiScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(50) })
-                }
-                FrameIcon(
-                    icon = if (vocalReduction) R.drawable.voice_speak_off else R.drawable.voice_speak,
-                    label = vocalToggleLabel,
-                    uiScale = uiScale,
-                    enabled = !isCasting,
-                    active = vocalReduction && !isCasting,
-                    onFocused = { focusedLabel = it },
-                    onClick = {
-                        val next = VocalReductionController.toggle()
-                        vocalFeedbackText = when {
-                            next && isMonoInput -> vocalMonoHint
-                            next -> vocalAccompanimentLabel
-                            else -> vocalOriginalLabel
-                        }
-                        vocalFeedbackTick++
-                    },
-                )
-                FrameIcon(
-                    icon = if (mvMode) R.drawable.music_video else R.drawable.insert_photo,
-                    label = modeToggleLabel,
-                    uiScale = uiScale,
-                    active = mvMode,
-                    onFocused = { focusedLabel = it },
-                    onClick = {
-                        val nextMvMode = !mvMode
-                        onToggleMvMode()
-                        modeFeedbackText = when {
-                            nextMvMode && metadata?.isVideoSong != true -> modeMvNoVideoHint
-                            nextMvMode -> modeMvLabel
-                            else -> modeSlideshowLabel
-                        }
-                        modeFeedbackTick++
-                    },
-                )
-                if (mvMode && metadata?.isVideoSong == true) {
-                    TvFrameQualityPill(
-                        text = qualityButtonText,
-                        label = qualityFocusLabel,
-                        uiScale = uiScale,
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(TV_FRAME_ICON_SPACING_DP.dp * controlScale),
+                    verticalArrangement = Arrangement.spacedBy(FRAME_ROW_SPACING_DP.dp * controlScale),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FrameIcon(R.drawable.skip_previous, stringResource(R.string.photo_frame_previous), controlScale, enabled = canControl && canPrevious, onFocused = { focusedLabel = it }) { connection?.seekToPrevious() }
+                    FrameIcon(
+                        if (isPlaying) R.drawable.pause else R.drawable.play,
+                        stringResource(if (isPlaying) R.string.photo_frame_pause else R.string.photo_frame_play),
+                        controlScale,
+                        enabled = canControl,
+                        autoFocus = canControl && !suppressAutoFocus,
+                        focusRequester = if (canControl) primaryFocusRequester else null,
                         onFocused = { focusedLabel = it },
-                        onClick = onOpenQualityPicker,
+                    ) { connection?.togglePlayPause() }
+                    FrameIcon(R.drawable.skip_next, stringResource(R.string.photo_frame_next), controlScale, enabled = canControl && canNext, onFocused = { focusedLabel = it }) { connection?.seekToNext() }
+                    FrameIcon(R.drawable.arrow_back, stringResource(R.string.photo_frame_previous_photo), controlScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onPreviousPhoto)
+                    FrameIcon(R.drawable.arrow_forward, stringResource(R.string.photo_frame_next_photo), controlScale, enabled = canNavigatePhotos, onFocused = { focusedLabel = it }, onClick = onNextPhoto)
+                    FrameIcon(
+                        icon = R.drawable.lyrics,
+                        label = if (showLyrics) {
+                            stringResource(R.string.switch_lyrics_source)
+                        } else {
+                            tvLocalizedString(
+                                R.string.photo_frame_show_lyrics_action,
+                                R.string.photo_frame_show_lyrics_action_zh_tw,
+                            )
+                        },
+                        uiScale = controlScale,
+                        enabled = if (showLyrics) canControl else true,
+                        active = showLyrics,
+                        dimmed = !showLyrics,
+                        onFocused = { focusedLabel = it },
+                        onClick = { if (showLyrics) onSwitchLyrics() else onShowLyrics() },
                     )
-                }
-                if (wirelessMicCount >= 0) {
-                    val micLabel = if (wirelessMicCount == 0) {
-                        tvLocalizedString(R.string.wireless_mic_overlay_waiting, R.string.wireless_mic_overlay_waiting_zh_tw)
-                    } else {
-                        tvLocalizedString(R.string.wireless_mic_overlay_active, R.string.wireless_mic_overlay_active_zh_tw, wirelessMicCount)
+                    if (showLyrics) {
+                        FrameIcon(R.drawable.remove, tvLocalizedString(R.string.lyrics_offset_decrease, R.string.lyrics_offset_decrease_zh_tw), controlScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(-50) })
+                        FrameIcon(R.drawable.add, tvLocalizedString(R.string.lyrics_offset_increase, R.string.lyrics_offset_increase_zh_tw), controlScale, enabled = canAdjustOffset, onFocused = { focusedLabel = it }, onClick = { adjustLyricsOffset(50) })
                     }
-                    TvFrameWirelessMicIcon(
-                        activeCount = wirelessMicCount,
-                        label = micLabel,
-                        uiScale = uiScale,
+                    FrameIcon(
+                        icon = if (vocalReduction) R.drawable.voice_speak_off else R.drawable.voice_speak,
+                        label = vocalToggleLabel,
+                        uiScale = controlScale,
+                        enabled = !isCasting,
+                        active = vocalReduction && !isCasting,
+                        onFocused = { focusedLabel = it },
+                        onClick = {
+                            val next = VocalReductionController.toggle()
+                            vocalFeedbackText = when {
+                                next && isMonoInput -> vocalMonoHint
+                                next -> vocalAccompanimentLabel
+                                else -> vocalOriginalLabel
+                            }
+                            vocalFeedbackTick++
+                        },
+                    )
+                    FrameIcon(
+                        icon = if (mvMode) R.drawable.music_video else R.drawable.insert_photo,
+                        label = modeToggleLabel,
+                        uiScale = controlScale,
+                        active = mvMode,
+                        onFocused = { focusedLabel = it },
+                        onClick = {
+                            val nextMvMode = !mvMode
+                            onToggleMvMode()
+                            modeFeedbackText = when {
+                                nextMvMode && metadata?.isVideoSong != true -> modeMvNoVideoHint
+                                nextMvMode -> modeMvLabel
+                                else -> modeSlideshowLabel
+                            }
+                            modeFeedbackTick++
+                        },
+                    )
+                    if (showQualityPill) {
+                        TvFrameQualityPill(
+                            text = qualityButtonText,
+                            label = qualityFocusLabel,
+                            uiScale = controlScale,
+                            onFocused = { focusedLabel = it },
+                            onClick = onOpenQualityPicker,
+                        )
+                    }
+                    if (showMicIcon) {
+                        val micLabel = if (wirelessMicCount == 0) {
+                            tvLocalizedString(R.string.wireless_mic_overlay_waiting, R.string.wireless_mic_overlay_waiting_zh_tw)
+                        } else {
+                            tvLocalizedString(R.string.wireless_mic_overlay_active, R.string.wireless_mic_overlay_active_zh_tw, wirelessMicCount)
+                        }
+                        TvFrameWirelessMicIcon(
+                            activeCount = wirelessMicCount,
+                            label = micLabel,
+                            uiScale = controlScale,
+                            onFocused = { focusedLabel = it },
+                            onClick = onSettings,
+                        )
+                    }
+                    // Photo selection lives in the in-frame settings dialog; no shortcut here.
+                    FrameIcon(
+                        R.drawable.settings,
+                        stringResource(R.string.photo_frame_settings),
+                        controlScale,
+                        autoFocus = !canControl && !suppressAutoFocus,
+                        focusRequester = if (!canControl) primaryFocusRequester else null,
                         onFocused = { focusedLabel = it },
                         onClick = onSettings,
                     )
+                    FrameIcon(R.drawable.fullscreen, hideControlsLabel, controlScale, onFocused = { focusedLabel = it }, onClick = onHideControls)
                 }
-                // Photo selection lives in the in-frame settings dialog; no shortcut here.
-                FrameIcon(
-                    R.drawable.settings,
-                    stringResource(R.string.photo_frame_settings),
-                    uiScale,
-                    autoFocus = !canControl && !suppressAutoFocus,
-                    focusRequester = if (!canControl) primaryFocusRequester else null,
-                    onFocused = { focusedLabel = it },
-                    onClick = onSettings,
-                )
-                FrameIcon(R.drawable.fullscreen, hideControlsLabel, uiScale, onFocused = { focusedLabel = it }, onClick = onHideControls)
             }
         }
         val statusPill =
@@ -939,7 +956,7 @@ private fun FrameIcon(
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.size(FRAME_ICON_BUTTON_BASELINE_DP.dp * uiScale)
+        modifier = Modifier.size(TV_FRAME_ICON_BUTTON_BASELINE_DP.dp * uiScale)
             .then(if (autoFocus || focusRequester != null) Modifier.focusRequester(requester) else Modifier)
             .onFocusChanged {
                 focused = it.isFocused
@@ -959,7 +976,7 @@ private fun FrameIcon(
         Icon(
             painterResource(icon),
             label,
-            Modifier.size(FRAME_ICON_BASELINE_DP.dp * uiScale)
+            Modifier.size(TV_FRAME_ICON_BASELINE_DP.dp * uiScale)
                 .offset(y = (-FRAME_CONTROL_ICON_LIFT_DP * uiScale).dp),
         )
     }
@@ -976,7 +993,7 @@ private fun TvFrameWirelessMicIcon(
     val active = activeCount > 0
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.size(FRAME_ICON_BUTTON_BASELINE_DP.dp * uiScale),
+        modifier = Modifier.size(TV_FRAME_ICON_BUTTON_BASELINE_DP.dp * uiScale),
     ) {
         FrameIcon(
             icon = if (active) R.drawable.mic else R.drawable.mic_off,
@@ -1048,7 +1065,7 @@ private fun TvFrameQualityPill(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier.padding(
-                horizontal = 10.dp * uiScale,
+                horizontal = 6.dp * uiScale,
                 vertical = 4.dp * uiScale,
             ),
         ) {

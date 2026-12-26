@@ -96,6 +96,7 @@ import com.metrolist.music.photo.SharedFrameImmersiveMode
 import com.metrolist.music.photo.coilFrameOrientation
 import com.metrolist.music.photo.frameLyricsBottomClearance
 import com.metrolist.music.photo.rememberFrameProgressDurationMs
+import com.metrolist.music.photo.rememberPhotoFrameMvMode
 import com.metrolist.music.ui.component.EnumDialog
 import com.metrolist.music.ui.component.rememberFrameUiScale
 import com.metrolist.music.ui.player.FullscreenMvSurface
@@ -131,7 +132,7 @@ fun PhotoFrameV2Screen(
     var showMediaBrowser by rememberSaveable { mutableStateOf(false) }
     var showControls by rememberSaveable { mutableStateOf(true) }
     var showLyricsPicker by rememberSaveable { mutableStateOf(false) }
-    var mvMode by rememberSaveable { mutableStateOf(false) }
+    val (mvModeLoaded, mvMode, setMvMode) = rememberPhotoFrameMvMode()
     var showQualityDialog by rememberSaveable { mutableStateOf(false) }
     val (musicVideoQuality, onMusicVideoQualityChange) = rememberEnumPreference(
         MusicVideoQualityKey,
@@ -241,9 +242,9 @@ fun PhotoFrameV2Screen(
         }
     }
     var driveResumeAttempted by remember(foreground, source) { mutableStateOf(false) }
-    LaunchedEffect(foreground, source, drive.initialized, showSettings, showMediaBrowser, mvMode) {
-        driveViewModel.slideshow.setSuspended(mvMode || !foreground || showSettings || showMediaBrowser)
-        if (!mvMode && foreground && source == FrameV2Source.DRIVE && drive.initialized && !showSettings && !showMediaBrowser && !driveResumeAttempted) {
+    LaunchedEffect(foreground, source, drive.initialized, showSettings, showMediaBrowser, mvModeLoaded, mvMode) {
+        driveViewModel.slideshow.setSuspended(!mvModeLoaded || mvMode || !foreground || showSettings || showMediaBrowser)
+        if (mvModeLoaded && !mvMode && foreground && source == FrameV2Source.DRIVE && drive.initialized && !showSettings && !showMediaBrowser && !driveResumeAttempted) {
             driveResumeAttempted = true
             if (!drive.busy) {
                 driveViewModel.startCachedSlideshow()
@@ -295,8 +296,8 @@ fun PhotoFrameV2Screen(
         }
         val fade = remember { Animatable(0f) }
 
-        LaunchedEffect(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, showLyricsPicker, mvMode) {
-            if (mvMode || !foreground || uris.isEmpty()) {
+        LaunchedEffect(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, showLyricsPicker, mvModeLoaded, mvMode) {
+            if (!mvModeLoaded || mvMode || !foreground || uris.isEmpty()) {
                 slides = FramePlaybackState()
                 return@LaunchedEffect
             }
@@ -367,7 +368,7 @@ fun PhotoFrameV2Screen(
                 if (!videoFrameVisible) {
                     FrameCoverFallback(frameMetadata?.thumbnailUrl, ContentScale.Fit)
                 }
-            } else {
+            } else if (mvModeLoaded) {
                 if (empty) FrameCoverFallback(frameMetadata?.thumbnailUrl, scale)
                 if (source == FrameV2Source.DRIVE && foreground) {
                     Crossfade(targetState = cloudSlides.current, animationSpec = tween(350), label = "Drive photo") { slide ->
@@ -384,7 +385,7 @@ fun PhotoFrameV2Screen(
                 }
             }
         }
-        if (!mvMode && (source == null || (source == FrameV2Source.LOCAL && (!state.initialized || busy) && slides.current == null) ||
+        if (mvModeLoaded && !mvMode && (source == null || (source == FrameV2Source.LOCAL && (!state.initialized || busy) && slides.current == null) ||
             (source == FrameV2Source.DRIVE && (drive.busy || cloudSlides.loading) && cloudSlides.current == null))) {
             CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
         }
@@ -460,12 +461,13 @@ fun PhotoFrameV2Screen(
                     musicVideoQuality = effectiveQuality,
                     activeQualityLabel = activeQualityLabel,
                     onToggleMvMode = {
-                        mvMode = !mvMode
-                        if (!mvMode) showQualityDialog = false
+                        val next = !mvMode
+                        setMvMode(next)
+                        if (!next) showQualityDialog = false
                     },
                     onOpenQualityPicker = { showQualityDialog = true },
                 )
-                if (!mvMode) {
+                if (mvModeLoaded && !mvMode) {
                     if (source == FrameV2Source.LOCAL) {
                         val error = localError
                         if (error != null) Text(stringResource(frameErrorMessage(error)), color = Color.White)

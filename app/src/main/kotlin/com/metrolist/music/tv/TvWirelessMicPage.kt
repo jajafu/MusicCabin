@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.metrolist.music.R
 import com.metrolist.music.mic.WirelessMicConstants
@@ -39,10 +40,13 @@ import com.metrolist.music.mic.WirelessMicController
 import com.metrolist.music.mic.WirelessMicHostEngine
 import com.metrolist.music.mic.WirelessMicHostState
 import com.metrolist.music.mic.WirelessMicKtvEffect
+import com.metrolist.music.mic.WirelessMicVocalPreset
 import com.metrolist.music.photo.FramePhotoQrCode
 import com.metrolist.music.ui.screens.MicLevelBar
 import com.metrolist.music.ui.screens.ktvEffectLabel
 import com.metrolist.music.ui.screens.micLocalizedError
+import com.metrolist.music.ui.screens.vocalPresetDescription
+import com.metrolist.music.ui.screens.vocalPresetLabel
 import kotlin.math.roundToInt
 
 /**
@@ -269,13 +273,54 @@ internal fun LazyListScope.tvWirelessMicHostItems(
             }
             Text(
                 text = tvLocalizedString(
+                    R.string.wireless_mic_vocal_preset,
+                    R.string.wireless_mic_vocal_preset_zh_tw,
+                ),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            listOf(
+                listOf(WirelessMicVocalPreset.NATURAL, WirelessMicVocalPreset.STUDIO),
+                listOf(WirelessMicVocalPreset.WARM_MAGNETIC, WirelessMicVocalPreset.BRIGHT_CLEAR),
+            ).forEach { rowPresets ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    rowPresets.forEach { preset ->
+                        val selected = hostState.vocalPreset == preset
+                        OutlinedButton(
+                            onClick = { WirelessMicController.setHostVocalPreset(preset) },
+                            shape = TvFrameButtonShape,
+                            border = BorderStroke(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            ),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).tvFrameFocus(),
+                        ) {
+                            Text(
+                                text = vocalPresetLabel(preset),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = vocalPresetDescription(hostState.vocalPreset),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = tvLocalizedString(
                     R.string.wireless_mic_ktv_effect,
                     R.string.wireless_mic_ktv_effect_zh_tw,
                 ),
                 style = MaterialTheme.typography.titleMedium,
             )
             listOf(
-                listOf(WirelessMicKtvEffect.OFF, WirelessMicKtvEffect.KTV_ROOM),
+                listOf(WirelessMicKtvEffect.OFF, WirelessMicKtvEffect.STUDIO),
+                listOf(WirelessMicKtvEffect.WARM_PLATE, WirelessMicKtvEffect.KTV_ROOM),
                 listOf(WirelessMicKtvEffect.CLASSIC_ECHO, WirelessMicKtvEffect.CONCERT_HALL),
             ).forEach { rowEffects ->
                 Row(
@@ -293,7 +338,11 @@ internal fun LazyListScope.tvWirelessMicHostItems(
                             ),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).tvFrameFocus(),
                         ) {
-                            Text(ktvEffectLabel(effect))
+                            Text(
+                                text = ktvEffectLabel(effect),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }

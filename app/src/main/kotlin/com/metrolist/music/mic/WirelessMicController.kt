@@ -69,6 +69,7 @@ data class WirelessMicHostState(
     val feedbackActive: Boolean = false,
     val feedbackNotchCount: Int = 0,
     val feedbackGainDb: Float = 0f,
+    val vocalPreset: WirelessMicVocalPreset = WirelessMicVocalProcessor.DEFAULT_VOCAL_PRESET,
     val ktvEffect: WirelessMicKtvEffect = WirelessMicKtvEffect.KTV_ROOM,
     val ktvIntensity: Float = WirelessMicVocalProcessor.DEFAULT_KTV_INTENSITY,
     val outputSampleRate: Int = WirelessMicConstants.TARGET_SAMPLE_RATE,
@@ -187,6 +188,11 @@ object WirelessMicController {
             WirelessMicHostState.MAX_MUSIC_VOLUME,
         )
         publishHostState { it.copy(musicVolume = clamped) }
+    }
+
+    fun setHostVocalPreset(preset: WirelessMicVocalPreset) {
+        publishHostState { it.copy(vocalPreset = preset) }
+        activeHostEngine?.setVocalPreset(preset)
     }
 
     fun setHostKtvEffect(effect: WirelessMicKtvEffect) {

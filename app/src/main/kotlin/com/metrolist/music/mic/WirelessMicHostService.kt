@@ -159,6 +159,7 @@ class WirelessMicHostService : Service() {
                 hostEngine.setNoiseGateEnabled(current.noiseGateEnabled)
                 hostEngine.setFeedbackGuardEnabled(current.feedbackGuardEnabled)
                 hostEngine.setFrequencyShiftEnabled(current.frequencyShiftEnabled)
+                hostEngine.setVocalPreset(current.vocalPreset)
                 hostEngine.setKtvEffect(current.ktvEffect)
                 hostEngine.setKtvIntensity(current.ktvIntensity)
 

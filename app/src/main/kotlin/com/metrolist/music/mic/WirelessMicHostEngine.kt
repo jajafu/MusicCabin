@@ -437,6 +437,7 @@ internal class WirelessMicHostEngine(
     @Volatile private var noiseGateEnabled: Boolean = true
     @Volatile private var feedbackGuardEnabled: Boolean = true
     @Volatile private var frequencyShiftEnabled: Boolean = true
+    @Volatile private var vocalPreset: WirelessMicVocalPreset = WirelessMicVocalProcessor.DEFAULT_VOCAL_PRESET
     @Volatile private var ktvEffect: WirelessMicKtvEffect = WirelessMicKtvEffect.KTV_ROOM
     @Volatile private var ktvIntensity: Float = WirelessMicVocalProcessor.DEFAULT_KTV_INTENSITY
     @Volatile private var outputSampleRate: Int = WirelessMicConstants.TARGET_SAMPLE_RATE
@@ -505,7 +506,7 @@ internal class WirelessMicHostEngine(
                 outputSampleRate = nativeOutRate
                 vocalProcessor = WirelessMicVocalProcessor(nativeOutRate, asyncFeedbackAnalysis = true)
             }
-            vocalProcessor.configure(ktvEffect, ktvIntensity)
+            vocalProcessor.configure(ktvEffect, ktvIntensity, vocalPreset)
             vocalProcessor.configureAntiHowling(feedbackGuardEnabled, frequencyShiftEnabled)
             httpPool = Executors.newFixedThreadPool(6) { r ->
                 Thread(r, "WirelessMic-HttpWorker").apply { isDaemon = true }
@@ -544,6 +545,9 @@ internal class WirelessMicHostEngine(
                 running = false,
                 masterVolume = masterVolume,
                 noiseGateEnabled = noiseGateEnabled,
+                feedbackGuardEnabled = feedbackGuardEnabled,
+                frequencyShiftEnabled = frequencyShiftEnabled,
+                vocalPreset = vocalPreset,
                 ktvEffect = ktvEffect,
                 ktvIntensity = ktvIntensity,
                 error = e.message ?: "Host start failed",
@@ -637,6 +641,7 @@ internal class WirelessMicHostEngine(
                     noiseGateEnabled = noiseGateEnabled,
                     feedbackGuardEnabled = feedbackGuardEnabled,
                     frequencyShiftEnabled = frequencyShiftEnabled,
+                    vocalPreset = vocalPreset,
                     ktvEffect = ktvEffect,
                     ktvIntensity = ktvIntensity,
                 ),
@@ -672,16 +677,22 @@ internal class WirelessMicHostEngine(
         publishState()
     }
 
+    fun setVocalPreset(preset: WirelessMicVocalPreset) {
+        vocalPreset = preset
+        vocalProcessor.configureVocalPreset(preset)
+        publishState()
+    }
+
     fun setKtvEffect(effect: WirelessMicKtvEffect) {
         ktvEffect = effect
-        vocalProcessor.configure(effect, ktvIntensity)
+        vocalProcessor.configure(effect, ktvIntensity, vocalPreset)
         publishState()
     }
 
     fun setKtvIntensity(intensity: Float) {
         val clamped = intensity.coerceIn(0f, 1f)
         ktvIntensity = clamped
-        vocalProcessor.configure(ktvEffect, clamped)
+        vocalProcessor.configure(ktvEffect, clamped, vocalPreset)
         publishState()
     }
 
@@ -982,7 +993,7 @@ internal class WirelessMicHostEngine(
         var lastMetricsMonoMs = 0L
         var hadActiveSlots = false
 
-        vocalProcessor.configure(ktvEffect, ktvIntensity)
+        vocalProcessor.configure(ktvEffect, ktvIntensity, vocalPreset)
         vocalProcessor.configureAntiHowling(feedbackGuardEnabled, frequencyShiftEnabled)
 
         while (running.get()) {
@@ -1189,6 +1200,7 @@ internal class WirelessMicHostEngine(
             feedbackActive = fbState.active,
             feedbackNotchCount = fbState.notches,
             feedbackGainDb = fbState.gainDb,
+            vocalPreset = vocalPreset,
             ktvEffect = ktvEffect,
             ktvIntensity = ktvIntensity,
             outputSampleRate = outDiag.sampleRate,

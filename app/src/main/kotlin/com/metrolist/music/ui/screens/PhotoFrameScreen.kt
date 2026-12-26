@@ -99,6 +99,7 @@ import com.metrolist.music.photo.PhotoFramePlayback
 import com.metrolist.music.photo.SharedFrameImmersiveMode
 import com.metrolist.music.photo.frameLyricsBottomClearance
 import com.metrolist.music.photo.rememberFrameProgressDurationMs
+import com.metrolist.music.photo.rememberPhotoFrameMvMode
 import com.metrolist.music.ui.component.EnumDialog
 import com.metrolist.music.ui.component.rememberFrameUiScale
 import com.metrolist.music.ui.player.FullscreenMvSurface
@@ -123,7 +124,7 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
     var showMediaBrowser by rememberSaveable { mutableStateOf(false) }
     var showControls by rememberSaveable { mutableStateOf(true) }
     var showLyricsPicker by rememberSaveable { mutableStateOf(false) }
-    var mvMode by rememberSaveable { mutableStateOf(false) }
+    val (mvModeLoaded, mvMode, setMvMode) = rememberPhotoFrameMvMode()
     var showQualityDialog by rememberSaveable { mutableStateOf(false) }
     val (musicVideoQuality, onMusicVideoQualityChange) = rememberEnumPreference(
         MusicVideoQualityKey,
@@ -258,8 +259,8 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
         }
         val fade = remember { Animatable(0f) }
 
-        LaunchedEffect(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, showLyricsPicker, mvMode) {
-            if (mvMode || !foreground || uris.isEmpty()) {
+        LaunchedEffect(session, state.settings.intervalSeconds, foreground, showSettings, showMediaBrowser, showLyricsPicker, mvModeLoaded, mvMode) {
+            if (!mvModeLoaded || mvMode || !foreground || uris.isEmpty()) {
                 slides = FramePlaybackState()
                 return@LaunchedEffect
             }
@@ -325,7 +326,7 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
                 if (!videoFrameVisible) {
                     FrameCoverFallback(frameMetadata?.thumbnailUrl, ContentScale.Fit)
                 }
-            } else {
+            } else if (mvModeLoaded) {
                 if (showCoverFallback) FrameCoverFallback(frameMetadata?.thumbnailUrl, scale)
                 FrameSlideDisplay(slides.current, isLandscape, scale)
                 slides.incoming?.let { incoming ->
@@ -438,12 +439,13 @@ fun PhotoFrameScreen(navController: NavHostController, viewModel: PhotoFrameView
                     musicVideoQuality = effectiveQuality,
                     activeQualityLabel = activeQualityLabel,
                     onToggleMvMode = {
-                        mvMode = !mvMode
-                        if (!mvMode) showQualityDialog = false
+                        val next = !mvMode
+                        setMvMode(next)
+                        if (!next) showQualityDialog = false
                     },
                     onOpenQualityPicker = { showQualityDialog = true },
                 )
-                if (!mvMode) {
+                if (mvModeLoaded && !mvMode) {
                     val error = actionError ?: state.error
                     if (error != null) Text(stringResource(frameErrorMessage(error)), color = Color.White, style = MaterialTheme.typography.bodySmall)
                     else if (slides.exhausted) Text(stringResource(R.string.photo_frame_unreadable), color = Color.White)

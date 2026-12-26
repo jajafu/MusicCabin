@@ -1676,18 +1676,40 @@
     <string name="wireless_mic_music_volume_zh_tw" translatable="false">伴奏音樂音量：%1$d%%</string>
     <string name="wireless_mic_music_volume_hint">Lowers music while a microphone is connected so vocals stay clear</string>
     <string name="wireless_mic_music_volume_hint_zh_tw" translatable="false">麥克風連線時自動調低伴奏音量，讓歌聲更清楚（斷線後自動恢復）</string>
-    <string name="wireless_mic_ktv_effect">KTV echo effect</string>
-    <string name="wireless_mic_ktv_effect_zh_tw" translatable="false">KTV 回音效果</string>
-    <string name="wireless_mic_ktv_effect_off">Original</string>
-    <string name="wireless_mic_ktv_effect_off_zh_tw" translatable="false">原聲</string>
+    <string name="wireless_mic_vocal_preset">Vocal beauty preset</string>
+    <string name="wireless_mic_vocal_preset_zh_tw" translatable="false">人聲美聲風格</string>
+    <string name="wireless_mic_vocal_preset_natural">Natural</string>
+    <string name="wireless_mic_vocal_preset_natural_zh_tw" translatable="false">自然原音</string>
+    <string name="wireless_mic_vocal_preset_natural_desc">Clean, uncolored voice with gentle clarity and vocal leveling</string>
+    <string name="wireless_mic_vocal_preset_natural_desc_zh_tw" translatable="false">保留原始音色，僅做基礎清晰度與響度平衡</string>
+    <string name="wireless_mic_vocal_preset_studio">Studio Vocal</string>
+    <string name="wireless_mic_vocal_preset_studio_zh_tw" translatable="false">錄音室美聲</string>
+    <string name="wireless_mic_vocal_preset_studio_desc">Warm chest body, cabin de-mud, silky highs, de-esser, and subtle tube warmth</string>
+    <string name="wireless_mic_vocal_preset_studio_desc_zh_tw" translatable="false">渾厚胸腔低頻、去除車廂悶聲、柔順去齒音與錄音室暖聲修飾</string>
+    <string name="wireless_mic_vocal_preset_warm">Warm Magnetic</string>
+    <string name="wireless_mic_vocal_preset_warm_zh_tw" translatable="false">磁性暖聲</string>
+    <string name="wireless_mic_vocal_preset_warm_desc">Rich, velvety broadcast warmth tailored for deep or smoky vocals in cars</string>
+    <string name="wireless_mic_vocal_preset_warm_desc_zh_tw" translatable="false">濃厚電台／菸嗓磁性質感，高音柔順不刺耳、特別適合車內歡唱</string>
+    <string name="wireless_mic_vocal_preset_bright">Bright Clear</string>
+    <string name="wireless_mic_vocal_preset_bright_zh_tw" translatable="false">清亮通透</string>
+    <string name="wireless_mic_vocal_preset_bright_desc">Crisp articulation and airy presence that cuts cleanly through backing music</string>
+    <string name="wireless_mic_vocal_preset_bright_desc_zh_tw" translatable="false">深層去悶與清亮高頻通透感，輕鬆穿透伴奏不糊聲</string>
+    <string name="wireless_mic_ktv_effect">Reverb &amp; echo</string>
+    <string name="wireless_mic_ktv_effect_zh_tw" translatable="false">空間殘響與回音</string>
+    <string name="wireless_mic_ktv_effect_off">Off</string>
+    <string name="wireless_mic_ktv_effect_off_zh_tw" translatable="false">關閉</string>
+    <string name="wireless_mic_ktv_effect_studio">Studio</string>
+    <string name="wireless_mic_ktv_effect_studio_zh_tw" translatable="false">錄音棚</string>
+    <string name="wireless_mic_ktv_effect_plate">Warm Plate</string>
+    <string name="wireless_mic_ktv_effect_plate_zh_tw" translatable="false">暖聲殘響</string>
     <string name="wireless_mic_ktv_effect_room">KTV Room</string>
     <string name="wireless_mic_ktv_effect_room_zh_tw" translatable="false">KTV 包廂</string>
     <string name="wireless_mic_ktv_effect_echo">Classic Echo</string>
     <string name="wireless_mic_ktv_effect_echo_zh_tw" translatable="false">經典回音</string>
     <string name="wireless_mic_ktv_effect_hall">Concert Hall</string>
     <string name="wireless_mic_ktv_effect_hall_zh_tw" translatable="false">演唱會</string>
-    <string name="wireless_mic_ktv_intensity">Echo intensity: %1$d%%</string>
-    <string name="wireless_mic_ktv_intensity_zh_tw" translatable="false">回音強度：%1$d%%</string>
+    <string name="wireless_mic_ktv_intensity">Reverb / echo intensity: %1$d%%</string>
+    <string name="wireless_mic_ktv_intensity_zh_tw" translatable="false">殘響／回音強度：%1$d%%</string>
     <string name="wireless_mic_noise_gate">Noise gate</string>
     <string name="wireless_mic_noise_gate_zh_tw" translatable="false">噪音閘門</string>
     <string name="wireless_mic_noise_gate_desc">Reduce background road noise and speaker bleed when not singing</string>

@@ -1112,6 +1112,8 @@ class WirelessMicProtocolTest {
         val stereoOut = ShortArray(frameSamples * 2)
 
         for (effect in listOf(
+            WirelessMicKtvEffect.STUDIO,
+            WirelessMicKtvEffect.WARM_PLATE,
             WirelessMicKtvEffect.KTV_ROOM,
             WirelessMicKtvEffect.CLASSIC_ECHO,
             WirelessMicKtvEffect.CONCERT_HALL,
@@ -1355,5 +1357,223 @@ class WirelessMicProtocolTest {
         val inRms = 0.004 / kotlin.math.sqrt(2.0)
         val gainDb = 20.0 * kotlin.math.log10(outRms / inRms)
         assertTrue("Expected quiet bleed below -34 dBFS to stay attenuated (< 0 dB gain), got $gainDb dB", gainDb < 0.0)
+    }
+
+    @Test
+    fun vocalPresetsShapeFrequencyResponseDistinctly() {
+        val sr = 48_000
+        val frameSamples = 480
+        val monoIn = FloatArray(frameSamples)
+        val stereoOut = ShortArray(frameSamples * 2)
+
+        fun measureGainDb(preset: WirelessMicVocalPreset, freqHz: Double, amp: Float = 0.035f): Double {
+            val processor = WirelessMicVocalProcessor(sr)
+            processor.configure(WirelessMicKtvEffect.OFF, 0f, preset)
+            processor.configureAntiHowling(feedbackGuardEnabled = false, frequencyShiftEnabled = false)
+            var sumSq = 0.0
+            repeat(30) { block ->
+                for (i in 0 until frameSamples) {
+                    val idx = block * frameSamples + i
+                    monoIn[i] = (amp * kotlin.math.sin(2.0 * Math.PI * freqHz * idx / sr)).toFloat()
+                }
+                processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+                if (block >= 15) {
+                    for (i in 0 until frameSamples) {
+                        val v = stereoOut[i * 2] / 32768.0
+                        sumSq += v * v
+                    }
+                }
+            }
+            val outRms = kotlin.math.sqrt(sumSq / (15 * frameSamples))
+            val inRms = amp / kotlin.math.sqrt(2.0)
+            return 20.0 * kotlin.math.log10(outRms / inRms)
+        }
+
+        val warmLow = measureGainDb(WirelessMicVocalPreset.WARM_MAGNETIC, 160.0)
+        val brightLow = measureGainDb(WirelessMicVocalPreset.BRIGHT_CLEAR, 160.0)
+        assertTrue("Expected WARM_MAGNETIC to have richer 160 Hz body than BRIGHT_CLEAR ($warmLow vs $brightLow dB)", warmLow > brightLow + 2.5)
+
+        val warmHigh = measureGainDb(WirelessMicVocalPreset.WARM_MAGNETIC, 7200.0)
+        val brightHigh = measureGainDb(WirelessMicVocalPreset.BRIGHT_CLEAR, 7200.0)
+        assertTrue("Expected BRIGHT_CLEAR to have brighter 7.2 kHz air than WARM_MAGNETIC ($brightHigh vs $warmHigh dB)", brightHigh > warmHigh + 3.0)
+
+        val studioBody = measureGainDb(WirelessMicVocalPreset.STUDIO, 185.0)
+        val studioMud = measureGainDb(WirelessMicVocalPreset.STUDIO, 420.0)
+        val studioPresence = measureGainDb(WirelessMicVocalPreset.STUDIO, 2800.0)
+        assertTrue("Expected STUDIO to boost 185 Hz body over 420 Hz mud ($studioBody vs $studioMud dB)", studioBody > studioMud + 3.0)
+        assertTrue("Expected STUDIO to boost 2.8 kHz presence over 420 Hz mud ($studioPresence vs $studioMud dB)", studioPresence > studioMud + 3.0)
+
+        val naturalMud = measureGainDb(WirelessMicVocalPreset.NATURAL, 380.0)
+        val brightMud = measureGainDb(WirelessMicVocalPreset.BRIGHT_CLEAR, 380.0)
+        assertTrue("Expected BRIGHT_CLEAR to cut 380 Hz cabin mud relative to NATURAL ($brightMud vs $naturalMud dB)", brightMud < naturalMud - 2.0)
+    }
+
+    @Test
+    fun vocalProcessorDeEsserTamesLoudSibilanceAndWarmthAddsEvenHarmonicWithoutDc() {
+        val sr = 48_000
+        val frameSamples = 480
+        val monoIn = FloatArray(frameSamples)
+        val stereoOut = ShortArray(frameSamples * 2)
+
+        // 1. De-esser compresses strong 6.5 kHz sibilance much harder than mid-band singing of equal amplitude.
+        fun measureGainDb(freqHz: Double, amp: Float): Double {
+            val processor = WirelessMicVocalProcessor(sr)
+            processor.configure(WirelessMicKtvEffect.OFF, 0f, WirelessMicVocalPreset.BRIGHT_CLEAR)
+            processor.configureAntiHowling(feedbackGuardEnabled = false, frequencyShiftEnabled = false)
+            var sumSq = 0.0
+            repeat(25) { block ->
+                for (i in 0 until frameSamples) {
+                    val idx = block * frameSamples + i
+                    monoIn[i] = (amp * kotlin.math.sin(2.0 * Math.PI * freqHz * idx / sr)).toFloat()
+                }
+                processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+                if (block >= 12) {
+                    for (i in 0 until frameSamples) {
+                        val v = stereoOut[i * 2] / 32768.0
+                        sumSq += v * v
+                    }
+                }
+            }
+            val outRms = kotlin.math.sqrt(sumSq / (13 * frameSamples))
+            val inRms = amp / kotlin.math.sqrt(2.0)
+            return 20.0 * kotlin.math.log10(outRms / inRms)
+        }
+
+        val softSibGain = measureGainDb(6500.0, 0.025f)
+        val loudSibGain = measureGainDb(6500.0, 0.14f)
+        assertTrue(
+            "Expected BRIGHT_CLEAR de-esser + compressor to attenuate loud 6.5 kHz sibilance strongly ($loudSibGain vs $softSibGain dB)",
+            loudSibGain < softSibGain - 4.0,
+        )
+
+        // 2. Warm harmonic exciter generates musical 2nd harmonic (600 Hz from 300 Hz) with negligible DC offset.
+        fun analyze300Hz(preset: WirelessMicVocalPreset): Triple<Double, Double, Double> {
+            val processor = WirelessMicVocalProcessor(sr)
+            processor.configure(WirelessMicKtvEffect.OFF, 0f, preset)
+            processor.configureAntiHowling(feedbackGuardEnabled = false, frequencyShiftEnabled = false)
+            val totalBlocks = 40
+            val captured = DoubleArray(20 * frameSamples)
+            var writePos = 0
+            for (block in 0 until totalBlocks) {
+                for (i in 0 until frameSamples) {
+                    val idx = block * frameSamples + i
+                    monoIn[i] = (0.10f * kotlin.math.sin(2.0 * Math.PI * 300.0 * idx / sr)).toFloat()
+                }
+                processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+                if (block >= 20) {
+                    for (i in 0 until frameSamples) {
+                        captured[writePos++] = stereoOut[i * 2] / 32768.0
+                    }
+                }
+            }
+            val meanDc = captured.average()
+            fun magAt(freqHz: Double): Double {
+                var re = 0.0
+                var im = 0.0
+                for (i in captured.indices) {
+                    val angle = 2.0 * Math.PI * freqHz * i / sr
+                    re += captured[i] * kotlin.math.cos(angle)
+                    im -= captured[i] * kotlin.math.sin(angle)
+                }
+                return 2.0 * kotlin.math.sqrt(re * re + im * im) / captured.size
+            }
+            return Triple(magAt(300.0), magAt(600.0), abs(meanDc))
+        }
+
+        val (natF1, natF2, _) = analyze300Hz(WirelessMicVocalPreset.NATURAL)
+        val (warmF1, warmF2, warmDc) = analyze300Hz(WirelessMicVocalPreset.WARM_MAGNETIC)
+        val natRatio = natF2 / natF1
+        val warmRatio = warmF2 / warmF1
+        assertTrue(
+            "Expected WARM_MAGNETIC to add musical 2nd harmonic warmth (warmRatio=$warmRatio, natRatio=$natRatio)",
+            warmRatio > natRatio * 4.0 && warmRatio > 0.005,
+        )
+        assertTrue("Expected DC blocker to eliminate warmth DC offset, got $warmDc", warmDc < 0.005)
+    }
+
+    @Test
+    fun controllerUpdatesVocalPresetInHostState() {
+        try {
+            WirelessMicController.publishHostState { WirelessMicHostState() }
+            assertEquals(WirelessMicVocalPreset.STUDIO, WirelessMicController.hostState.value.vocalPreset)
+            WirelessMicController.setHostVocalPreset(WirelessMicVocalPreset.WARM_MAGNETIC)
+            assertEquals(WirelessMicVocalPreset.WARM_MAGNETIC, WirelessMicController.hostState.value.vocalPreset)
+            WirelessMicController.setHostVocalPreset(WirelessMicVocalPreset.BRIGHT_CLEAR)
+            assertEquals(WirelessMicVocalPreset.BRIGHT_CLEAR, WirelessMicController.hostState.value.vocalPreset)
+        } finally {
+            WirelessMicController.publishHostState { WirelessMicHostState() }
+        }
+    }
+
+    @Test
+    fun vocalProcessorClearsStaleEchoAndReverbBuffersAcrossModeSwitches() {
+        val sr = 48_000
+        val frameSamples = 480
+        val monoIn = FloatArray(frameSamples)
+        val stereoOut = ShortArray(frameSamples * 2)
+        val processor = WirelessMicVocalProcessor(sr)
+        processor.configureAntiHowling(feedbackGuardEnabled = false, frequencyShiftEnabled = false)
+
+        // 1. Charge CLASSIC_ECHO delay lines with a strong vocal burst.
+        processor.configure(WirelessMicKtvEffect.CLASSIC_ECHO, 1.0f, WirelessMicVocalPreset.STUDIO)
+        repeat(8) { block ->
+            for (i in 0 until frameSamples) {
+                val idx = block * frameSamples + i
+                monoIn[i] = 0.25f * kotlin.math.sin(2.0 * Math.PI * 880.0 * idx / sr).toFloat()
+            }
+            processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+        }
+
+        // 2. Switch to STUDIO (zero echo) and feed silence until echo wet ramps to zero and echo buffers clear.
+        processor.configure(WirelessMicKtvEffect.STUDIO, 1.0f, WirelessMicVocalPreset.STUDIO)
+        monoIn.fill(0f)
+        repeat(40) {
+            processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+        }
+
+        // 3. Switch to OFF and let reverb wet ramp down so reverb buffers also clear.
+        processor.configure(WirelessMicKtvEffect.OFF, 1.0f, WirelessMicVocalPreset.STUDIO)
+        repeat(25) {
+            processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+        }
+
+        // 4. Re-enable CLASSIC_ECHO while feeding silence: there must be NO stale ghost echo or reverb burst!
+        processor.configure(WirelessMicKtvEffect.CLASSIC_ECHO, 1.0f, WirelessMicVocalPreset.STUDIO)
+        var ghostPeak = 0
+        repeat(30) {
+            processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+            for (s in stereoOut) {
+                val a = abs(s.toInt())
+                if (a > ghostPeak) ghostPeak = a
+            }
+        }
+        assertTrue("Expected zero stale ghost echo/reverb after switching modes, got peak=$ghostPeak", ghostPeak < 10)
+    }
+
+    @Test
+    fun vocalProcessorHandlesLowSampleRatesSafely() {
+        for (sr in listOf(8_000, 16_000)) {
+            val frameSamples = sr / 100 // 10 ms
+            val monoIn = FloatArray(frameSamples)
+            val stereoOut = ShortArray(frameSamples * 2)
+            val processor = WirelessMicVocalProcessor(sr)
+            processor.configureAntiHowling(feedbackGuardEnabled = false, frequencyShiftEnabled = false)
+            for (preset in WirelessMicVocalPreset.entries) {
+                processor.configure(WirelessMicKtvEffect.STUDIO, 0.5f, preset)
+                var peak = 0
+                repeat(15) { block ->
+                    for (i in 0 until frameSamples) {
+                        val idx = block * frameSamples + i
+                        monoIn[i] = 0.08f * kotlin.math.sin(2.0 * Math.PI * 500.0 * idx / sr).toFloat()
+                    }
+                    processor.processMonoToStereoPcm(monoIn, frameSamples, masterVolume = 1.0f, stereoOutShort = stereoOut)
+                    for (s in stereoOut) {
+                        val a = abs(s.toInt())
+                        if (a > peak) peak = a
+                    }
+                }
+                assertTrue("Expected audible clean output at $sr Hz for $preset, peak=$peak", peak in 1000..32767)
+            }
+        }
     }
 }

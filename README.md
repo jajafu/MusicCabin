@@ -17,7 +17,7 @@ What this fork adds on top of Metrolist. Full version history lives in [`changel
   - Show lyrics toggle and Simplified-to-Traditional lyrics toggle.
   - Vocal reduction toggle: reduces centre-panned vocals for easier sing-along via an in-frame Original / Accompaniment quick toggle or the frame settings panel, turning off automatically when leaving the frame or clearing the app task (available in photo frame KTV, KTV 2, and the TV frame; local stereo playback only).
   - Lyrics at the bottom of the screen show the previous, current and next line together, sliding with the playback direction and sweeping word by word.
-  - Photo slideshow / MV playback toggle: a toolbar icon beside Vocal Reduction across Photo frame KTV, KTV 2, and TV frame switches between Photo slideshow (default) and fullscreen MV playback with `480p` / `720p` / `1080p` resolution switching (falling back to cover art on audio-only tracks).
+  - Photo slideshow / MV playback toggle: a toolbar icon beside Vocal Reduction across Photo frame KTV, KTV 2, and TV frame switches between Photo slideshow (default) and fullscreen MV playback with `480p` / `720p` / `1080p` resolution switching (falling back to cover art on audio-only tracks), and remembers the last selected mode when leaving and returning.
   - Bottom playback progress bar across Photo frame KTV, KTV 2, and TV frame: expands into an interactive seek bar with live lyrics preview while controls are visible (supporting touch drag, mouse drag, and TV D-pad / media keys), and collapses to an ultra-thin read-only line when controls are hidden.
   - One-tap lyrics-source switch in the control row.
   - Lyrics-offset −/+ buttons in the control row, 50 ms per tap.
@@ -29,7 +29,7 @@ What this fork adds on top of Metrolist. Full version history lives in [`changel
 
 - **Wireless microphone (App-to-App LAN)**:
   - Works between two phones (including tablet-style Android car head units running the phone UI) as well as phone-to-Android TV on the same Wi-Fi or hotspot—no extra hardware or HTTPS certificates required.
-  - Host mode (Settings → Wireless microphone, Photo frame KTV / KTV 2 settings, TV sidebar, or TV frame settings) displays a QR code, LAN address, rotatable 6-digit pairing code, and live audio path/output buffer diagnostics (with Bluetooth latency warning), accepts up to 4 simultaneous phones over 5 ms QoS-tagged UDP with a full KeyUp-derived adaptive jitter buffer (Top-2 outlier rejection, PLL clock-drift tracking, WSOLA delay splicing, and periodic waveform PLC), and mixes low-latency stereo audio with off-thread adaptive anti-howling (dynamic notch suppressor + optional +5 Hz frequency shifter), downward-expanded vocal compression/boost, selectable KTV echo/reverb effects (Original / KTV Room / Classic Echo / Concert Hall + intensity), automatic backing music volume balance, master volume, noise gate, and per-singer volume/mute/remove controls.
+  - Host mode (Settings → Wireless microphone, Photo frame KTV / KTV 2 settings, TV sidebar, or TV frame settings) displays a QR code, LAN address, rotatable 6-digit pairing code, and live audio path/output buffer diagnostics (with Bluetooth latency warning), accepts up to 4 simultaneous phones over 5 ms QoS-tagged UDP with a full KeyUp-derived adaptive jitter buffer (Top-2 outlier rejection, PLL clock-drift tracking, WSOLA delay splicing, and periodic waveform PLC), and mixes low-latency stereo audio with off-thread adaptive anti-howling (dynamic notch suppressor + optional +5 Hz frequency shifter), downward-expanded vocal compression/boost, real-time vocal beauty presets (Natural / Studio Vocal / Warm Magnetic / Bright Clear with multi-band EQ, dynamic de-esser, and warm harmonic fullness), selectable studio/KTV reverb & echo effects (Off / Studio / Warm Plate / KTV Room / Classic Echo / Concert Hall + intensity), automatic backing music volume balance, master volume, noise gate, and per-singer volume/mute/remove controls.
   - Mic mode on passenger phones discovers nearby hosts automatically on LAN (or joins via QR deep link / manual address + 6-digit code) and keeps singing active with the screen locked via a foreground microphone service.
 
 - **TV remote experience** (Google TV/Android TV):
@@ -38,7 +38,7 @@ What this fork adds on top of Metrolist. Full version history lives in [`changel
   - Sidebar Library (liked songs plus saved playlists).
   - Playlist detail with Play all, Save, and local playlist editing.
   - Screen off keeps playing; Stop and exit ends playback and the service while Back keeps background playback.
-  - The TV photo frame offers remote slideshow, settings, lyrics switching, and a toolbar toggle next to vocal reduction to switch between **Photo slideshow** (default) and **MV playback** with `480p` / `720p` / `1080p` resolution switching.
+  - The TV photo frame offers remote slideshow, settings, lyrics switching, and a toolbar toggle next to vocal reduction to switch between **Photo slideshow** (default) and **MV playback** (remembered across visits) with `480p` / `720p` / `1080p` resolution switching.
   - The sidebar Account page shows a QR code, TV address, and 6-digit pairing code while logged out; authorize from the phone account menu on the same Wi-Fi to log in.
   - After login, YouTube playlists and likes sync to the TV.
 
