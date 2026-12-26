@@ -126,6 +126,7 @@ class WirelessMicHostService : Service() {
                     bindAddress = InetAddress.getByName("0.0.0.0"),
                     advertisedIp = lanAddr.hostAddress ?: "127.0.0.1",
                     hostName = WirelessMicHostEngine.defaultHostName(),
+                    audioOutputFactory = { AndroidMicAudioOutput(this@WirelessMicHostService) },
                     onStateChanged = { state ->
                         if (startGeneration.get() != gen) return@WirelessMicHostEngine
                         if (engine !== hostEngine && state.running) return@WirelessMicHostEngine

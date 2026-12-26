@@ -36,11 +36,14 @@ internal object WirelessMicConstants {
     const val MIN_SAMPLE_RATE = 8_000
     const val MAX_SAMPLE_RATE = 48_000
 
-    /** 10 ms frame at 48 kHz (960 bytes PCM + 32 bytes header = 992 bytes, well under MTU). */
-    const val FRAME_DURATION_MS = 10
+    /** 5 ms frame at 48 kHz (480 bytes PCM + 32 bytes header = 512 bytes, well under MTU). */
+    const val FRAME_DURATION_MS = 5
     const val TARGET_FRAME_SAMPLES = TARGET_SAMPLE_RATE * FRAME_DURATION_MS / 1000
     const val MAX_PACKET_SAMPLES = 1920
     const val MAX_UDP_PACKET_BYTES = HEADER_BYTES + MAX_PACKET_SAMPLES * 2
+
+    /** DSCP EF (46 -> TOS 0xB8), mapped to 802.11e WMM AC_VO voice priority queue on Wi-Fi/hotspots. */
+    const val UDP_TRAFFIC_CLASS_VOICE = 0xB8
 
     const val MAX_SINGERS = 4
     const val MAX_PAIR_ATTEMPTS = 10
@@ -120,34 +123,158 @@ internal data class WirelessMicPacket(
         val EMPTY_SHORTS = ShortArray(0)
 
         fun decode(bytes: ByteArray, length: Int = bytes.size): WirelessMicPacket? {
-            if (length < WirelessMicConstants.HEADER_BYTES || length > bytes.size) return null
-            val buf = ByteBuffer.wrap(bytes, 0, length).order(ByteOrder.LITTLE_ENDIAN)
-            val magic = buf.short.toInt() and 0xFFFF
-            if (magic != WirelessMicConstants.MAGIC) return null
-            val type = buf.get().toInt() and 0xFF
-            val version = buf.get().toInt() and 0xFF
-            if (version != WirelessMicConstants.PROTOCOL_VERSION) return null
-            val token = buf.int
-            val sampleCount = buf.short.toInt() and 0xFFFF
-            val flags = buf.short.toInt() and 0xFFFF
-            val sampleRate = buf.int
-            val sampleIndex = buf.long
-            val timestampMs = buf.double
+            val header = decodeHeader(bytes, length) ?: return null
+            if (header.type == WirelessMicConstants.TYPE_AUDIO) {
+                val samples = ShortArray(header.sampleCount)
+                decodeAudioSamples(bytes, header.sampleCount, samples)
+                return WirelessMicPacket(
+                    type = header.type,
+                    token = header.token,
+                    sampleCount = header.sampleCount,
+                    flags = header.flags,
+                    sampleRate = header.sampleRate,
+                    sampleIndex = header.sampleIndex,
+                    timestampMs = header.timestampMs,
+                    samples = samples,
+                )
+            }
+            return WirelessMicPacket(
+                type = header.type,
+                token = header.token,
+                sampleCount = 0,
+                flags = header.flags,
+                sampleRate = header.sampleRate,
+                sampleIndex = header.sampleIndex,
+                timestampMs = header.timestampMs,
+            )
+        }
+
+        /** Zero-allocation audio packet encoder for the 200 Hz capture hot path. */
+        fun encodeAudioInto(
+            target: ByteArray,
+            token: Int,
+            sampleCount: Int,
+            flags: Int,
+            sampleRate: Int,
+            sampleIndex: Long,
+            timestampMs: Double,
+            samples: ShortArray,
+        ): Int {
+            val total = WirelessMicConstants.HEADER_BYTES + sampleCount * 2
+            require(target.size >= total) { "Buffer too small: ${target.size} < $total" }
+            putLeShort(target, 0, WirelessMicConstants.MAGIC)
+            target[2] = WirelessMicConstants.TYPE_AUDIO.toByte()
+            target[3] = WirelessMicConstants.PROTOCOL_VERSION.toByte()
+            putLeInt(target, 4, token)
+            putLeShort(target, 8, sampleCount)
+            putLeShort(target, 10, flags)
+            putLeInt(target, 12, sampleRate)
+            putLeLong(target, 16, sampleIndex)
+            putLeLong(target, 24, timestampMs.toRawBits())
+            var off = WirelessMicConstants.HEADER_BYTES
+            for (i in 0 until sampleCount) {
+                val v = samples[i].toInt()
+                target[off++] = (v and 0xFF).toByte()
+                target[off++] = ((v ushr 8) and 0xFF).toByte()
+            }
+            return total
+        }
+
+        /** Zero-allocation decoder filling [out] (and [outSamples] for TYPE_AUDIO) for the UDP RX hot path. */
+        fun decodeInto(
+            bytes: ByteArray,
+            length: Int,
+            out: MutablePacketHeader,
+            outSamples: ShortArray,
+        ): Boolean {
+            if (!decodeHeaderInto(bytes, length, out)) return false
+            if (out.type == WirelessMicConstants.TYPE_AUDIO) {
+                if (out.sampleCount > outSamples.size) return false
+                decodeAudioSamples(bytes, out.sampleCount, outSamples)
+            }
+            return true
+        }
+
+        private fun decodeHeader(bytes: ByteArray, length: Int): MutablePacketHeader? {
+            val header = MutablePacketHeader()
+            return if (decodeHeaderInto(bytes, length, header)) header else null
+        }
+
+        private fun decodeHeaderInto(bytes: ByteArray, length: Int, out: MutablePacketHeader): Boolean {
+            if (length < WirelessMicConstants.HEADER_BYTES || length > bytes.size) return false
+            val magic = getLeUShort(bytes, 0)
+            if (magic != WirelessMicConstants.MAGIC) return false
+            val type = bytes[2].toInt() and 0xFF
+            val version = bytes[3].toInt() and 0xFF
+            if (version != WirelessMicConstants.PROTOCOL_VERSION) return false
+            val token = getLeInt(bytes, 4)
+            val sampleCount = getLeUShort(bytes, 8)
+            val flags = getLeUShort(bytes, 10)
+            val sampleRate = getLeInt(bytes, 12)
+            val sampleIndex = getLeLong(bytes, 16)
+            val timestampMs = Double.fromBits(getLeLong(bytes, 24))
 
             if (type == WirelessMicConstants.TYPE_AUDIO) {
-                if (sampleCount !in 1..WirelessMicConstants.MAX_PACKET_SAMPLES) return null
-                if (sampleRate !in WirelessMicConstants.MIN_SAMPLE_RATE..WirelessMicConstants.MAX_SAMPLE_RATE) return null
-                if (sampleIndex < 0L) return null
-                if (length != WirelessMicConstants.HEADER_BYTES + sampleCount * 2) return null
-                val samples = ShortArray(sampleCount)
-                for (i in 0 until sampleCount) {
-                    samples[i] = buf.short
-                }
-                return WirelessMicPacket(type, token, sampleCount, flags, sampleRate, sampleIndex, timestampMs, samples)
+                if (sampleCount !in 1..WirelessMicConstants.MAX_PACKET_SAMPLES) return false
+                if (sampleRate !in WirelessMicConstants.MIN_SAMPLE_RATE..WirelessMicConstants.MAX_SAMPLE_RATE) return false
+                if (sampleIndex < 0L) return false
+                if (length != WirelessMicConstants.HEADER_BYTES + sampleCount * 2) return false
+            } else {
+                if (sampleCount != 0 || length != WirelessMicConstants.HEADER_BYTES) return false
             }
 
-            if (sampleCount != 0 || length != WirelessMicConstants.HEADER_BYTES) return null
-            return WirelessMicPacket(type, token, 0, flags, sampleRate, sampleIndex, timestampMs)
+            out.type = type
+            out.token = token
+            out.sampleCount = sampleCount
+            out.flags = flags
+            out.sampleRate = sampleRate
+            out.sampleIndex = sampleIndex
+            out.timestampMs = timestampMs
+            return true
+        }
+
+        private fun decodeAudioSamples(bytes: ByteArray, sampleCount: Int, outSamples: ShortArray) {
+            var off = WirelessMicConstants.HEADER_BYTES
+            for (i in 0 until sampleCount) {
+                val lo = bytes[off++].toInt() and 0xFF
+                val hi = bytes[off++].toInt()
+                outSamples[i] = ((hi shl 8) or lo).toShort()
+            }
+        }
+
+        private fun putLeShort(b: ByteArray, off: Int, v: Int) {
+            b[off] = (v and 0xFF).toByte()
+            b[off + 1] = ((v ushr 8) and 0xFF).toByte()
+        }
+
+        private fun putLeInt(b: ByteArray, off: Int, v: Int) {
+            b[off] = (v and 0xFF).toByte()
+            b[off + 1] = ((v ushr 8) and 0xFF).toByte()
+            b[off + 2] = ((v ushr 16) and 0xFF).toByte()
+            b[off + 3] = ((v ushr 24) and 0xFF).toByte()
+        }
+
+        private fun putLeLong(b: ByteArray, off: Int, v: Long) {
+            for (i in 0 until 8) {
+                b[off + i] = ((v ushr (i * 8)) and 0xFFL).toByte()
+            }
+        }
+
+        private fun getLeUShort(b: ByteArray, off: Int): Int =
+            (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8)
+
+        private fun getLeInt(b: ByteArray, off: Int): Int =
+            (b[off].toInt() and 0xFF) or
+                ((b[off + 1].toInt() and 0xFF) shl 8) or
+                ((b[off + 2].toInt() and 0xFF) shl 16) or
+                ((b[off + 3].toInt() and 0xFF) shl 24)
+
+        private fun getLeLong(b: ByteArray, off: Int): Long {
+            var r = 0L
+            for (i in 0 until 8) {
+                r = r or ((b[off + i].toLong() and 0xFFL) shl (i * 8))
+            }
+            return r
         }
 
         fun encodeStatus(
@@ -189,6 +316,16 @@ internal data class WirelessMicPacket(
             return StatusMetrics(latencyMs, jitterMs, lossPct, weak, mutedByHost)
         }
     }
+}
+
+internal class MutablePacketHeader {
+    var type: Int = 0
+    var token: Int = 0
+    var sampleCount: Int = 0
+    var flags: Int = 0
+    var sampleRate: Int = 0
+    var sampleIndex: Long = 0L
+    var timestampMs: Double = Double.NaN
 }
 
 internal data class StatusMetrics(

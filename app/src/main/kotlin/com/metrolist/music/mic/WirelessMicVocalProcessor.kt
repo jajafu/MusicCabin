@@ -49,6 +49,7 @@ enum class WirelessMicKtvEffect {
  */
 internal class WirelessMicVocalProcessor(
     private val sampleRate: Int = WirelessMicConstants.TARGET_SAMPLE_RATE,
+    asyncFeedbackAnalysis: Boolean = false,
 ) {
     private data class EffectTuning(
         val reverbWetMax: Float,
@@ -123,7 +124,7 @@ internal class WirelessMicVocalProcessor(
     }
 
     // Stage 1 & 2: Anti-howling front-end (runs BEFORE compression/reverb)
-    private val feedbackGuard = WirelessMicFeedbackGuard(sampleRate.toFloat())
+    private val feedbackGuard = WirelessMicFeedbackGuard(sampleRate.toFloat(), asyncAnalysis = asyncFeedbackAnalysis)
     private val frequencyShifter = WirelessMicFrequencyShifter(sampleRate)
     private val workMono = FloatArray(WirelessMicConstants.MAX_PACKET_SAMPLES)
 
@@ -211,6 +212,10 @@ internal class WirelessMicVocalProcessor(
     }
 
     fun feedbackGuardState(): FeedbackGuardState = feedbackGuard.state()
+
+    fun close() {
+        feedbackGuard.close()
+    }
 
     fun reset() {
         feedbackGuard.reset()

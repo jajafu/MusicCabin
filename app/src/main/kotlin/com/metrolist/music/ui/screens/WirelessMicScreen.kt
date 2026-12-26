@@ -674,6 +674,55 @@ internal fun WirelessMicHostSection(
                     )
                 }
             }
+            if (hostState.outputBufferMs > 0f) {
+                val rateLabel = if (hostState.outputSampleRate % 1000 == 0) {
+                    "${hostState.outputSampleRate / 1000}"
+                } else {
+                    "%.1f".format(hostState.outputSampleRate / 1000f)
+                }
+                val diagText = if (hostState.outputLowLatencyActive) {
+                    micLocalizedString(
+                        R.string.wireless_mic_audio_path_low_latency,
+                        R.string.wireless_mic_audio_path_low_latency_zh_tw,
+                        rateLabel,
+                        hostState.outputBufferMs.roundToInt(),
+                    )
+                } else {
+                    micLocalizedString(
+                        R.string.wireless_mic_audio_path_standard,
+                        R.string.wireless_mic_audio_path_standard_zh_tw,
+                        rateLabel,
+                        hostState.outputBufferMs.roundToInt(),
+                    )
+                }
+                Text(
+                    text = diagText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (hostState.outputLowLatencyActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (hostState.outputBluetoothActive) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = micLocalizedString(
+                            R.string.wireless_mic_bt_latency_warning,
+                            R.string.wireless_mic_bt_latency_warning_zh_tw,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
         }
     }
 

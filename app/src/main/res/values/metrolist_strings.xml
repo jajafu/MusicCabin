@@ -1776,4 +1776,10 @@
     <string name="wireless_mic_freq_shift_zh_tw" translatable="false">防嘯叫加強（+5 Hz 移頻）</string>
     <string name="wireless_mic_freq_shift_desc">Slightly shifts voice frequency to break speaker-to-phone feedback loops when phones are close</string>
     <string name="wireless_mic_freq_shift_desc_zh_tw" translatable="false">微幅平移人聲頻譜打斷聲學正回饋，兩支手機或車內近距離外放特別有效</string>
+    <string name="wireless_mic_audio_path_low_latency">Low-latency audio · %1$s kHz · %2$d ms output buffer</string>
+    <string name="wireless_mic_audio_path_low_latency_zh_tw" translatable="false">低延遲音訊 · %1$s kHz · 輸出緩衝 %2$d ms</string>
+    <string name="wireless_mic_audio_path_standard">Standard audio path · %1$s kHz · %2$d ms output buffer</string>
+    <string name="wireless_mic_audio_path_standard_zh_tw" translatable="false">標準音訊路徑 · %1$s kHz · 輸出緩衝 %2$d ms</string>
+    <string name="wireless_mic_bt_latency_warning">Bluetooth audio output detected (+150–300 ms latency); use car speakers or wired AUX/USB for best sync</string>
+    <string name="wireless_mic_bt_latency_warning_zh_tw" translatable="false">偵測到藍牙音訊輸出（會增加約 150–300 ms 延遲），建議改用車機喇叭或有線 AUX／USB 輸出</string>
 </resources>

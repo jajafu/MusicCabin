@@ -8,6 +8,8 @@
 
 package com.metrolist.music.mic
 
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.LockSupport
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -43,6 +45,7 @@ internal data class FeedbackGuardState(
  */
 internal class WirelessMicFeedbackGuard(
     private val sampleRate: Float = WirelessMicConstants.TARGET_SAMPLE_RATE.toFloat(),
+    private val asyncAnalysis: Boolean = false,
 ) {
     private enum class Stage { FREE, TRYING, HOLDING, LEAVING }
 
@@ -179,7 +182,7 @@ internal class WirelessMicFeedbackGuard(
     private class Notch {
         var stage: Stage = Stage.FREE
         var hz: Float = 1000f
-        var depth: Float = 0f
+        @Volatile var depth: Float = 0f
         var want: Float = 0f
         var level: Int = 0
         var age: Int = 0
@@ -188,7 +191,21 @@ internal class WirelessMicFeedbackGuard(
         var turned: Int = 0
         var slope: Float = 0f
         var strikes: Int = 0
+        var generation: Int = 0
         val filter = PeakingBiquad()
+    }
+
+    private class PublishedTargets {
+        val hz = FloatArray(NOTCHES) { 1000f }
+        val want = FloatArray(NOTCHES)
+        val leaving = BooleanArray(NOTCHES)
+        val generation = IntArray(NOTCHES)
+        var gainWantDb: Float = 0f
+        var active: Boolean = false
+        var lastHz: Float = 0f
+        var tried: Int = 0
+        var confirmed: Int = 0
+        var cuts: Int = 0
     }
 
     /** Zero-allocation in-place Radix-2 FFT returning real/imag spectra for real input. */
@@ -277,6 +294,107 @@ internal class WirelessMicFeedbackGuard(
     private val tracks = Array(TRACKS) { Track() }
     private val notches = Array(NOTCHES) { Notch() }
 
+    // Lock-free double-buffered async FFT handoff (used when asyncAnalysis = true so the 5 ms
+    // mixer thread never stalls on 4096-pt FFT and reads atomically published targets on ARM64).
+    private val pendingSnapshot = FloatArray(fftSize)
+    private val snapshotReady = AtomicBoolean(false)
+    private val workerRunning = AtomicBoolean(false)
+    private val targetBufA = PublishedTargets()
+    private val targetBufB = PublishedTargets()
+    @Volatile private var activeTargets: PublishedTargets = targetBufA
+    private val appliedHz = FloatArray(NOTCHES) { 1000f }
+    private val appliedGen = IntArray(NOTCHES)
+    @Volatile private var analysisResetPending: Boolean = false
+    @Volatile private var clearTracksPending: Boolean = false
+    @Volatile private var closed: Boolean = false
+    @Volatile private var analysisThread: Thread? = null
+
+    private fun ensureAnalysisWorkerStarted() {
+        if (closed || !workerRunning.compareAndSet(false, true)) return
+        analysisThread = Thread({
+            while (workerRunning.get()) {
+                if (!snapshotReady.get()) {
+                    LockSupport.parkNanos(20_000_000L)
+                    continue
+                }
+                if (!workerRunning.get()) break
+                if (analysisResetPending) {
+                    analysisResetPending = false
+                    clearTracksPending = false
+                    resetAnalysisOnly()
+                } else if (clearTracksPending) {
+                    clearTracksPending = false
+                    for (t in tracks) t.len = 0
+                    foundFrame = -1
+                }
+                for (i in 0 until fftSize) {
+                    work[i] = pendingSnapshot[i] * window[i]
+                }
+                // Release pendingSnapshot only AFTER copying into work so the mixer thread never overwrites mid-read.
+                snapshotReady.set(false)
+                lookPrepared()
+                publishAnalysisTargets()
+            }
+        }, "WirelessMic-HowlFft").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+            start()
+        }
+    }
+
+    fun close() {
+        closed = true
+        workerRunning.set(false)
+        analysisThread?.let { LockSupport.unpark(it) }
+        analysisThread = null
+    }
+
+    private fun publishAnalysisTargets() {
+        val next = if (activeTargets === targetBufA) targetBufB else targetBufA
+        for (k in 0 until NOTCHES) {
+            val n = notches[k]
+            next.hz[k] = n.hz
+            next.want[k] = n.want
+            next.leaving[k] = n.stage == Stage.LEAVING
+            next.generation[k] = n.generation
+        }
+        next.gainWantDb = gainWantDb
+        next.active = enabled && foundFrame >= 0 && (frame - foundFrame) < frames(5.0f)
+        next.lastHz = lastHowlHz
+        next.tried = triedCount
+        next.confirmed = confirmedCount
+        next.cuts = cutCount
+        // Single volatile write establishes happens-before visibility for all fields on ARM64.
+        activeTargets = next
+    }
+
+    private fun resetAnalysisOnly() {
+        specRe.fill(0f)
+        specIm.fill(0f)
+        lastRe.fill(0f)
+        lastIm.fill(0f)
+        power.fill(0f)
+        for (t in tracks) t.len = 0
+        for (n in notches) {
+            n.stage = Stage.FREE
+            n.want = 0f
+            n.level = 0
+            n.age = 0
+            n.strikes = 0
+            n.generation++
+        }
+        frame = 0
+        foundFrame = -1
+        lastHowlHz = 0f
+        recent.fill(0)
+        gainWantDb = 0f
+        gainFromFrame = 0
+        triedCount = 0
+        confirmedCount = 0
+        cutCount = 0
+        publishAnalysisTargets()
+    }
+
     private var pos = 0
     private var since = 0
     private var frame = 0
@@ -294,14 +412,31 @@ internal class WirelessMicFeedbackGuard(
     var enabled: Boolean = true
         set(value) {
             if (value && !field) {
-                for (t in tracks) t.len = 0
-                foundFrame = -1
+                if (asyncAnalysis) {
+                    clearTracksPending = true
+                } else {
+                    for (t in tracks) t.len = 0
+                    foundFrame = -1
+                }
             }
             field = value
         }
 
     fun reset() {
         ring.fill(0f)
+        pos = 0
+        since = 0
+        gainDb = 0f
+        for (k in 0 until NOTCHES) {
+            notches[k].depth = 0f
+            notches[k].filter.reset()
+        }
+        if (asyncAnalysis) {
+            analysisResetPending = true
+            clearTracksPending = false
+            snapshotReady.set(false)
+            return
+        }
         specRe.fill(0f)
         specIm.fill(0f)
         lastRe.fill(0f)
@@ -310,20 +445,15 @@ internal class WirelessMicFeedbackGuard(
         for (t in tracks) t.len = 0
         for (n in notches) {
             n.stage = Stage.FREE
-            n.depth = 0f
             n.want = 0f
             n.level = 0
             n.age = 0
             n.strikes = 0
-            n.filter.reset()
         }
-        pos = 0
-        since = 0
         frame = 0
         foundFrame = -1
         lastHowlHz = 0f
         recent.fill(0)
-        gainDb = 0f
         gainWantDb = 0f
         gainFromFrame = 0
         triedCount = 0
@@ -335,6 +465,18 @@ internal class WirelessMicFeedbackGuard(
         var activeNotches = 0
         for (n in notches) {
             if (n.depth < -1f) activeNotches++
+        }
+        if (asyncAnalysis) {
+            val snap = activeTargets
+            return FeedbackGuardState(
+                active = enabled && !analysisResetPending && snap.active,
+                hz = if (analysisResetPending) 0f else snap.lastHz,
+                notches = activeNotches,
+                gainDb = gainDb,
+                tried = snap.tried,
+                confirmed = snap.confirmed,
+                cuts = snap.cuts,
+            )
         }
         val active = enabled && foundFrame >= 0 && (frame - foundFrame) < frames(5.0f)
         return FeedbackGuardState(
@@ -372,33 +514,75 @@ internal class WirelessMicFeedbackGuard(
                 since++
                 if (since == hop) {
                     since = 0
-                    look()
+                    if (asyncAnalysis) {
+                        submitAsyncSnapshot()
+                    } else {
+                        look()
+                    }
                 }
             }
         }
 
         val ms = count * 1000f / sampleRate
-        for (n in notches) {
-            val want = if (on) n.want else 0f
-            if (n.depth != want) {
-                val upRate = if (n.stage == Stage.LEAVING && on) 0.001f else 0.5f
-                val delta = (want - n.depth).coerceIn(-2.0f * ms, upRate * ms)
-                n.depth += delta
-                if (abs(n.depth - want) < 1e-4f) n.depth = want
-                n.filter.setPeaking(n.hz, n.hz / notchWidth(n.hz), n.depth, sampleRate)
+        val snap = if (asyncAnalysis) activeTargets else null
+        if (snap != null) {
+            val resetPending = analysisResetPending
+            for (k in 0 until NOTCHES) {
+                val n = notches[k]
+                val targetGen = snap.generation[k]
+                val targetHz = snap.hz[k]
+                val want = if (on && !resetPending) snap.want[k] else 0f
+                val leaving = snap.leaving[k]
+                if (targetGen != appliedGen[k]) {
+                    appliedGen[k] = targetGen
+                    n.depth = 0f
+                    n.filter.reset()
+                }
+                val hzChanged = want < 0f && abs(appliedHz[k] - targetHz) > 0.5f
+                if (n.depth != want || hzChanged) {
+                    val upRate = if (leaving && on) 0.001f else 0.5f
+                    val delta = (want - n.depth).coerceIn(-2.0f * ms, upRate * ms)
+                    n.depth += delta
+                    if (abs(n.depth - want) < 1e-4f) n.depth = want
+                    appliedHz[k] = targetHz
+                    n.filter.setPeaking(targetHz, targetHz / notchWidth(targetHz), n.depth, sampleRate)
+                }
+                if (n.depth == 0f) {
+                    n.filter.reset()
+                    continue
+                }
+                for (i in 0 until count) {
+                    buf[i] = n.filter.tick(buf[i])
+                }
+                n.filter.flushDenormals()
             }
-            if (n.depth == 0f) {
-                n.filter.reset()
-                continue
+        } else {
+            for (n in notches) {
+                val want = if (on) n.want else 0f
+                if (n.depth != want) {
+                    val upRate = if (n.stage == Stage.LEAVING && on) 0.001f else 0.5f
+                    val delta = (want - n.depth).coerceIn(-2.0f * ms, upRate * ms)
+                    n.depth += delta
+                    if (abs(n.depth - want) < 1e-4f) n.depth = want
+                    n.filter.setPeaking(n.hz, n.hz / notchWidth(n.hz), n.depth, sampleRate)
+                }
+                if (n.depth == 0f) {
+                    n.filter.reset()
+                    continue
+                }
+                for (i in 0 until count) {
+                    buf[i] = n.filter.tick(buf[i])
+                }
+                n.filter.flushDenormals()
             }
-            for (i in 0 until count) {
-                buf[i] = n.filter.tick(buf[i])
-            }
-            n.filter.flushDenormals()
         }
 
         val from = gainDb
-        val wantGain = if (on) gainWantDb else 0f
+        val wantGain = if (on) {
+            if (snap != null) (if (analysisResetPending) 0f else snap.gainWantDb) else gainWantDb
+        } else {
+            0f
+        }
         val upGainRate = if (on) 0.0005f else 0.1f
         gainDb += (wantGain - from).coerceIn(-0.06f * ms, upGainRate * ms)
         if (abs(gainDb - wantGain) < 1e-4f) gainDb = wantGain
@@ -413,13 +597,30 @@ internal class WirelessMicFeedbackGuard(
         }
     }
 
+    private fun submitAsyncSnapshot() {
+        ensureAnalysisWorkerStarted()
+        // Non-blocking handoff: if the worker is still finishing the previous FFT, skip this hop cleanly.
+        if (snapshotReady.get()) return
+        val firstPart = fftSize - pos
+        ring.copyInto(pendingSnapshot, 0, pos, fftSize)
+        if (pos > 0) {
+            ring.copyInto(pendingSnapshot, firstPart, 0, pos)
+        }
+        snapshotReady.set(true)
+        analysisThread?.let { LockSupport.unpark(it) }
+    }
+
     private fun frames(seconds: Float): Int = (seconds.toDouble() / frameSec).toInt()
 
     private fun look() {
-        frame++
         for (i in 0 until fftSize) {
             work[i] = ring[(pos + i) % fftSize] * window[i]
         }
+        lookPrepared()
+    }
+
+    private fun lookPrepared() {
+        frame++
         val tmpRe = specRe
         val tmpIm = specIm
         specRe = lastRe
@@ -662,7 +863,6 @@ internal class WirelessMicFeedbackGuard(
             val n = notches[slotIdx]
             n.stage = Stage.TRYING
             n.hz = hz
-            n.depth = 0f
             n.want = DEPTH_DB[0]
             n.level = 0
             n.age = 0
@@ -671,8 +871,12 @@ internal class WirelessMicFeedbackGuard(
             n.turned = 0
             n.slope = slope
             n.strikes = 0
-            n.filter.reset()
-            n.filter.setPeaking(hz, hz / notchWidth(hz), 0f, sampleRate)
+            n.generation++
+            if (!asyncAnalysis) {
+                n.depth = 0f
+                n.filter.reset()
+                n.filter.setPeaking(hz, hz / notchWidth(hz), 0f, sampleRate)
+            }
         }
         if (!hadFree) {
             cutGain()

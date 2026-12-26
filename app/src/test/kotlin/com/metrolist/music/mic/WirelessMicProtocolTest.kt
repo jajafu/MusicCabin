@@ -253,9 +253,14 @@ class WirelessMicProtocolTest {
         }
         assertEquals(0.0, jb.stats().concealedMs, 1e-6)
         // Next 4 reads should all be contiguous real resampled audio with 0 concealedMs.
-        repeat(4) {
+        // The very first frame smoothly fades in over 128 samples to avoid startup clicks.
+        repeat(4) { idx ->
             assertTrue(jb.read(out, 480, noiseGateEnabled = false))
-            assertTrue(out.all { it > 0.25f })
+            if (idx == 0) {
+                assertTrue("Expected smooth fade-in to reach steady amplitude", out.last() > 0.25f)
+            } else {
+                assertTrue(out.all { it > 0.25f })
+            }
         }
         assertEquals(0.0, jb.stats().concealedMs, 1e-6)
     }
@@ -276,7 +281,14 @@ class WirelessMicProtocolTest {
         assertTrue(jb.read(out, 480, noiseGateEnabled = true, gateThresholdDb = -46f))
         assertFalse(jb.read(out, 480, noiseGateEnabled = true, gateThresholdDb = -46f))
         jb.push(quiet, 480, 48_000, 42 * 480L, 420.0, 430.0)
-        assertTrue(jb.read(out, 480, noiseGateEnabled = true, gateThresholdDb = -46f))
+        // Periodic PLC may hold readPos briefly waiting for late frame 41; advance until frame 42 plays.
+        var playedResumedFrame = false
+        repeat(2) {
+            if (jb.read(out, 480, noiseGateEnabled = true, gateThresholdDb = -46f)) {
+                playedResumedFrame = true
+            }
+        }
+        assertTrue("Expected resumed frame 42 to play", playedResumedFrame)
         // Gate should still strongly attenuate the quiet frame (< 25% of raw 30/32768 ≈ 0.000915).
         val peak = out.maxOf { abs(it) }
         assertTrue("Expected noise gate to remain attenuated after dropped frame, got peak=$peak", peak < 0.00025f)
@@ -567,19 +579,20 @@ class WirelessMicProtocolTest {
     fun hostMixerOutputsSmoothConcealmentWhenPacketDrops() {
         val writtenFrames = CopyOnWriteArrayList<ShortArray>()
         val sawRealAudio = AtomicBoolean(false)
+        val sawMidDecay = AtomicBoolean(false)
         val concealmentObservedLatch = CountDownLatch(1)
 
         val captureOutput = object : MicAudioOutput {
             override fun write(samples: ShortArray, count: Int) {
                 val copy = samples.copyOf(count)
                 writtenFrames.add(copy)
-                // Stereo interleaved PCM: sample 0 is left channel start, count - 2 is left channel end.
-                val startWindowPeak = (0 until minOf(count, 40) step 2).maxOfOrNull { abs(copy[it].toInt()) } ?: 0
-                val endWindowPeak = (maxOf(0, count - 40) until count step 2).maxOfOrNull { abs(copy[it].toInt()) } ?: 0
-                if (startWindowPeak > 10_000 && endWindowPeak > 10_000) {
+                val framePeak = (0 until count step 2).maxOfOrNull { abs(copy[it].toInt()) } ?: 0
+                if (framePeak > 10_000) {
                     sawRealAudio.set(true)
-                } else if (sawRealAudio.get() && startWindowPeak > 5_000 && endWindowPeak < 1_000) {
-                    // Smooth fade-to-zero concealment starts near previous amplitude and decays to ~0.
+                } else if (sawRealAudio.get() && framePeak in 1_000..9_000) {
+                    // Periodic waveform PLC smoothly fades over 12–55 ms rather than hard-cutting to zero.
+                    sawMidDecay.set(true)
+                } else if (sawMidDecay.get() && framePeak < 800) {
                     concealmentObservedLatch.countDown()
                 }
             }
@@ -795,6 +808,182 @@ class WirelessMicProtocolTest {
             assertTrue(out.all { it > 0.25f })
         }
         assertEquals(concealedBefore, jb.stats().concealedMs, 1e-6)
+    }
+
+    @Test
+    fun zeroAllocationAudioEncodeAndDecodeIntoRoundTrip() {
+        val pcm = ShortArray(240) { i -> ((i * 137) % 20_000 - 10_000).toShort() }
+        val wire = ByteArray(WirelessMicConstants.HEADER_BYTES + pcm.size * 2)
+        val len = WirelessMicPacket.encodeAudioInto(
+            target = wire,
+            token = 0x55AA1234,
+            sampleCount = pcm.size,
+            flags = WirelessMicConstants.FLAG_MUTED,
+            sampleRate = 48_000,
+            sampleIndex = 48_000L,
+            timestampMs = 987.654,
+            samples = pcm,
+        )
+        assertEquals(WirelessMicConstants.HEADER_BYTES + pcm.size * 2, len)
+
+        val header = MutablePacketHeader()
+        val decodedSamples = ShortArray(WirelessMicConstants.MAX_PACKET_SAMPLES)
+        assertTrue(WirelessMicPacket.decodeInto(wire, len, header, decodedSamples))
+        assertEquals(WirelessMicConstants.TYPE_AUDIO, header.type)
+        assertEquals(0x55AA1234, header.token)
+        assertEquals(pcm.size, header.sampleCount)
+        assertEquals(WirelessMicConstants.FLAG_MUTED, header.flags)
+        assertEquals(48_000, header.sampleRate)
+        assertEquals(48_000L, header.sampleIndex)
+        assertEquals(987.654, header.timestampMs, 1e-6)
+        assertArrayEquals(pcm, decodedSamples.copyOf(header.sampleCount))
+    }
+
+    @Test
+    fun jitterBufferIgnoresTopTwoOutliersInEightSecondWindow() {
+        val jb = WirelessMicJitterBuffer(outputSampleRate = 48_000)
+        val frameSamples = 240 // 5 ms
+        val frame = ShortArray(frameSamples) { 6_000 }
+        val out = FloatArray(frameSamples)
+
+        // Stream 10.5 seconds (2100 frames) with steady 2 ms network variation.
+        // Once the 8 s window is established (> 1600 frames), inject two isolated 75 ms Wi-Fi spikes.
+        for (i in 0 until 2100) {
+            val captureMs = i * 5.0
+            val extraDelay = when (i) {
+                1700, 1900 -> 75.0
+                else -> (i % 3).toDouble() // 0..2 ms normal jitter
+            }
+            val arrivalMs = captureMs + 5.0 + extraDelay
+            jb.push(frame, frameSamples, 48_000, i.toLong() * frameSamples, captureMs, arrivalMs)
+            jb.read(out, frameSamples, nowHostMs = captureMs + 5.0)
+        }
+
+        val stats = jb.stats()
+        // Top-2 outlier rejection keeps lateness near ~2 ms instead of inflating to 75 ms.
+        assertTrue("Expected Top-2 outlier filter to keep jitter < 10 ms, got ${stats.jitterMs} ms", stats.jitterMs < 10f)
+        assertTrue("Expected ultra-low steady latency < 20 ms, got ${stats.latencyMs} ms", stats.latencyMs < 20f)
+    }
+
+    @Test
+    fun jitterBufferWsolaSpliceActivelyShrinksExcessBufferDelay() {
+        val jb = WirelessMicJitterBuffer(outputSampleRate = 48_000)
+        val frameSamples = 240 // 5 ms
+        val out = FloatArray(frameSamples)
+
+        // Feed a clean 220 Hz sung tone (period ≈ 218 samples) with a brief 45 ms burst of jitter
+        // across 3 consecutive slots so the buffer expands, then settle back to clean 1 ms Wi-Fi.
+        var sampleIdx = 0L
+        fun makeToneFrame(start: Long): ShortArray = ShortArray(frameSamples) { k ->
+            (10_000.0 * kotlin.math.sin(2.0 * Math.PI * 220.0 * (start + k) / 48_000.0)).toInt().toShort()
+        }
+
+        // Warm up 500 ms cleanly, then inject a 40 ms jitter excursion for 400 ms, then 10 seconds clean.
+        var peakLatencyMs = 0f
+        for (i in 0 until 2180) {
+            val captureMs = i * 5.0
+            val jitter = if (i in 100..180) 40.0 else 1.0
+            val arrivalMs = captureMs + 5.0 + jitter
+            jb.push(makeToneFrame(sampleIdx), frameSamples, 48_000, sampleIdx, captureMs, arrivalMs)
+            jb.read(out, frameSamples, nowHostMs = captureMs + 5.0)
+            sampleIdx += frameSamples
+            if (i in 120..220) {
+                peakLatencyMs = maxOf(peakLatencyMs, jb.stats().latencyMs)
+            }
+        }
+
+        val settledLatencyMs = jb.stats().latencyMs
+        assertTrue("Expected latency to expand during sustained 40 ms jitter (peak=$peakLatencyMs)", peakLatencyMs >= 30f)
+        assertTrue(
+            "Expected WSOLA splice + PLL to shrink latency back down (< 20 ms) after network stabilizes, got $settledLatencyMs ms",
+            settledLatencyMs < 20f,
+        )
+    }
+
+    @Test
+    fun jitterBufferPllTracksSenderClockDriftWithoutGrowingLatency() {
+        val jb = WirelessMicJitterBuffer(outputSampleRate = 48_000)
+        val frameSamples = 240 // 5 ms nominal
+        val out = FloatArray(frameSamples)
+
+        // Sender clock runs +500 ppm faster than host (every 5 ms of sender audio arrives every 4.9975 ms of host time),
+        // while the host mixer reads steadily every 5.0000 ms on the host clock.
+        var sampleIdx = 0L
+        var nextPushHostMs = 5.0
+        val senderStepHostMs = 5.0 / 1.0005
+        for (tick in 0 until 4000) {
+            val hostNowMs = tick * 5.0 + 5.0
+            while (nextPushHostMs <= hostNowMs) {
+                val frame = ShortArray(frameSamples) { k ->
+                    (8_000.0 * kotlin.math.sin(2.0 * Math.PI * 330.0 * (sampleIdx + k) / 48_000.0)).toInt().toShort()
+                }
+                jb.push(frame, frameSamples, 48_000, sampleIdx, nextPushHostMs - senderStepHostMs, nextPushHostMs)
+                sampleIdx += frameSamples
+                nextPushHostMs += senderStepHostMs
+            }
+            jb.read(out, frameSamples, nowHostMs = hostNowMs)
+        }
+
+        val stats = jb.stats()
+        assertTrue("Expected PLL/splice to keep latency < 20 ms under +500 ppm drift, got ${stats.latencyMs} ms", stats.latencyMs < 20f)
+        assertTrue("Expected positive drift compensation tracking, got ${stats.driftPpm} ppm", stats.driftPpm > 100f)
+    }
+
+    @Test
+    fun feedbackGuardAsyncAnalysisSuppressesHowlingOffMixerThread() {
+        val sr = 48_000
+        val guard = WirelessMicFeedbackGuard(sr.toFloat(), asyncAnalysis = true)
+        try {
+            val frameSamples = 240 // 5 ms
+            val delaySamples = (sr * 0.040).toInt()
+            val delayLine = FloatArray(delaySamples)
+            var delayIdx = 0
+
+            val w0 = 2.0 * Math.PI * 1800.0 / sr
+            val alpha = kotlin.math.sin(w0) / (2.0 * 18.0)
+            val a0 = 1.0 + alpha
+            val b0 = (alpha * 1.45 / a0).toFloat()
+            val b2 = (-alpha * 1.45 / a0).toFloat()
+            val a1 = (-2.0 * kotlin.math.cos(w0) / a0).toFloat()
+            val a2 = ((1.0 - alpha) / a0).toFloat()
+            var rz1 = 0f
+            var rz2 = 0f
+
+            val buf = FloatArray(frameSamples)
+            var peakAfterStabilize = 0f
+            var rng = 7654321L
+
+            // Simulate 2.5 seconds (500 x 5 ms frames), yielding briefly every hop so the async worker runs.
+            for (frame in 0 until 500) {
+                for (i in 0 until frameSamples) {
+                    rng = rng * 6364136223846793005L + 1442695040888963407L
+                    val noise = (((rng ushr 33).toInt() and 0x7FFF) / 32768f - 0.5f) * 0.002f
+                    val delayed = delayLine[(delayIdx + i) % delaySamples]
+                    val res = b0 * delayed + rz1
+                    rz1 = -a1 * res + rz2
+                    rz2 = b2 * delayed - a2 * res
+                    buf[i] = (noise + res).coerceIn(-1f, 1f)
+                }
+                guard.process(buf, frameSamples)
+                if (frame % 2 == 1) {
+                    Thread.sleep(2)
+                }
+                for (i in 0 until frameSamples) {
+                    delayLine[delayIdx] = buf[i]
+                    if (++delayIdx >= delaySamples) delayIdx = 0
+                    val a = abs(buf[i])
+                    if (frame >= 380 && a > peakAfterStabilize) {
+                        peakAfterStabilize = a
+                    }
+                }
+            }
+
+            val state = guard.state()
+            assertTrue("Expected async FeedbackGuard to notch howling, state=$state", state.notches >= 1 && state.confirmed >= 1)
+            assertTrue("Expected async FeedbackGuard to suppress howl below saturation, peak=$peakAfterStabilize", peakAfterStabilize < 0.25f)
+        } finally {
+            guard.close()
+        }
     }
 
     @Test

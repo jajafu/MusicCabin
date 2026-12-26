@@ -4,6 +4,22 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.30
+
+### 中文
+
+- 全面降低「**無線麥克風**」端到端播音延遲（移植 KeyUp 完整版自適應抖動緩衝＋Android 音訊輸出低延遲重構）：
+  - **完整移植 KeyUp `external.rs` 自適應抖動緩衝（`WirelessMicJitterBuffer`）**：取消原本偏保守的 20 ms 固定下限與 +35 ms 遲鈍排空門檻，改為極低底線緩衝（`1.5 ms` 餘裕＋單幀長度），加入 8 秒滑動視窗 **Top-2 離群封包過濾**（不因偶發單顆 Wi-Fi 抖動拉高 8 秒延遲）、**二階 PLL 連續微幅追速（±0.3%）＋ 16-tap 窗控 Sinc 多相重取樣**（消除兩機晶振漂移）、**靜音／基頻週期 WSOLA 無縫拼接（誤差 > 4 ms 主動縮回延遲、不變調不爆音）**，以及**基頻週期波形重複補包（PLC）**與 128 樣本平滑交叉淡化。
+  - **主機端 `AudioTrack` 低延遲調校與音訊路徑診斷（`AndroidMicAudioOutput`）**：改為自動對齊裝置原生取樣率（`PROPERTY_OUTPUT_SAMPLE_RATE`）與原生 burst 幀數（`PROPERTY_OUTPUT_FRAMES_PER_BUFFER`）以提升 Android FastTrack 命中率，移除啟動前多餘的靜音預塞，以 `setBufferSizeInFrames` 動態縮小有效輸出緩衝（API 31+ 同步設定 `setStartThresholdInFrames`），搭配 underrun 自動微調與 `playbackHeadPosition` 實際水位控管防止緩衝堆積；主機介面（手機／車機與 TV）即時顯示低延遲／標準音訊路徑、取樣率與輸出緩衝毫秒數，並在偵測到藍牙音訊輸出時顯示高延遲提醒。
+  - **5 ms 低延遲封包、Wi-Fi 語音 QoS、零配置熱路徑與非同步防嘯叫 FFT**：將 UDP 音訊幀長由 10 ms 縮短為 **5 ms**（維持協議相容），收發端自動對齊主機原生取樣率、於開播前 300 ms 密集校時、UDP socket 設定 `DSCP EF (0xB8)` 對應 Wi-Fi WMM 語音優先佇列、收發熱路徑改為零配置封包編解碼減少 GC 抖動，並將 `WirelessMicFeedbackGuard` 的 4096 點防嘯叫 FFT 分析移至背景執行緒避免拖慢 5 ms 混音迴圈；版本 code 356，無資料庫 schema 變更。
+
+### English
+
+- Major end-to-end latency reduction for **Wireless Microphone** playback (full KeyUp adaptive jitter buffer port + Android low-latency audio pipeline overhaul):
+  - **Full KeyUp `external.rs` adaptive jitter buffer (`WirelessMicJitterBuffer`)**: Replaced the conservative 20 ms fixed floor and +35 ms hard-trim threshold with KeyUp's minimal cushion (`1.5 ms` margin + 1 frame), **Top-2 outlier rejection** over the 8-second window (preventing rare Wi-Fi spikes from inflating latency for 8 seconds), **2nd-order PLL continuous micro-speed trim (±0.3%) + 16-tap windowed-sinc polyphase resampling** for clock drift tracking, **silence & pitch-synchronous WSOLA splicing** (actively shrinking excess delay > 4 ms without pitch shift or clicks), and **periodic pitch-matched waveform PLC** with 128-sample crossfades.
+  - **Host `AudioTrack` low-latency tuning & audio path diagnostics (`AndroidMicAudioOutput`)**: Queries native `PROPERTY_OUTPUT_SAMPLE_RATE` and `PROPERTY_OUTPUT_FRAMES_PER_BUFFER` to stay on Android's FastTrack path, removes startup silence pre-priming, dynamically shrinks active buffering via `setBufferSizeInFrames` (plus `setStartThresholdInFrames` on API 31+), auto-tunes on underruns, and bounds queue depth via `playbackHeadPosition` to prevent buffer bloat. Host UIs (Phone/Car and TV) now display live low-latency/standard audio path status, sample rate, output buffer size, and a warning when Bluetooth audio output (+150–300 ms) is active.
+  - **5 ms framing, Wi-Fi voice QoS, zero-allocation hot path, and off-thread anti-howling FFT**: Reduced UDP audio frame duration from 10 ms to **5 ms** (wire-compatible with v1), matched sender capture rate to host native rate, added burst initial clock-sync pings in the first 300 ms, tagged UDP sockets with `DSCP EF (0xB8)` for Wi-Fi WMM voice priority, eliminated per-packet heap allocations on the 200 Hz send/receive loops, and moved `WirelessMicFeedbackGuard`'s 4096-point FFT analysis off the real-time 5 ms mixer thread; version code 356, no database schema change.
+
 ## 13.8.29
 
 ### 中文

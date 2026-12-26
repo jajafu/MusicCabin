@@ -140,6 +140,47 @@ internal fun LazyListScope.tvWirelessMicHostItems(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
+                    if (hostState.outputBufferMs > 0f) {
+                        val rateLabel = if (hostState.outputSampleRate % 1000 == 0) {
+                            "${hostState.outputSampleRate / 1000}"
+                        } else {
+                            "%.1f".format(hostState.outputSampleRate / 1000f)
+                        }
+                        val diagText = if (hostState.outputLowLatencyActive) {
+                            tvLocalizedString(
+                                R.string.wireless_mic_audio_path_low_latency,
+                                R.string.wireless_mic_audio_path_low_latency_zh_tw,
+                                rateLabel,
+                                hostState.outputBufferMs.roundToInt(),
+                            )
+                        } else {
+                            tvLocalizedString(
+                                R.string.wireless_mic_audio_path_standard,
+                                R.string.wireless_mic_audio_path_standard_zh_tw,
+                                rateLabel,
+                                hostState.outputBufferMs.roundToInt(),
+                            )
+                        }
+                        Text(
+                            text = diagText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (hostState.outputLowLatencyActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    if (hostState.outputBluetoothActive) {
+                        Text(
+                            text = tvLocalizedString(
+                                R.string.wireless_mic_bt_latency_warning,
+                                R.string.wireless_mic_bt_latency_warning_zh_tw,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     OutlinedButton(
                         onClick = { WirelessMicController.rotatePairingCode() },
                         shape = TvFrameButtonShape,

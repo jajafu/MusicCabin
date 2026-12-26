@@ -36,7 +36,9 @@ internal interface MicAudioInput : AutoCloseable {
     fun stopCapture() = Unit
 }
 
-internal class AndroidMicAudioInput : MicAudioInput {
+internal class AndroidMicAudioInput(
+    preferredSampleRate: Int = WirelessMicConstants.TARGET_SAMPLE_RATE,
+) : MicAudioInput {
     override val sampleRate: Int
     private val record: AudioRecord
     private val closed = AtomicBoolean(false)
@@ -49,10 +51,13 @@ internal class AndroidMicAudioInput : MicAudioInput {
             add(MediaRecorder.AudioSource.MIC)
             add(MediaRecorder.AudioSource.UNPROCESSED)
         }
-        val candidateRates = listOf(
-            WirelessMicConstants.TARGET_SAMPLE_RATE,
-            WirelessMicConstants.FALLBACK_SAMPLE_RATE,
-        )
+        val candidateRates = buildList {
+            if (preferredSampleRate in WirelessMicConstants.MIN_SAMPLE_RATE..WirelessMicConstants.MAX_SAMPLE_RATE) {
+                add(preferredSampleRate)
+            }
+            add(WirelessMicConstants.TARGET_SAMPLE_RATE)
+            add(WirelessMicConstants.FALLBACK_SAMPLE_RATE)
+        }.distinct()
         var createdRecord: AudioRecord? = null
         var createdRate = WirelessMicConstants.TARGET_SAMPLE_RATE
         outer@ for (rate in candidateRates) {
@@ -63,7 +68,7 @@ internal class AndroidMicAudioInput : MicAudioInput {
             )
             if (minBuf <= 0) continue
             val frameBytes = (rate * WirelessMicConstants.FRAME_DURATION_MS / 1000) * 2
-            val bufBytes = maxOf(minBuf, frameBytes * 4)
+            val bufBytes = maxOf(minBuf, frameBytes * 2)
             for (source in candidateSources) {
                 val candidate = tryCreateRecord(source, rate, bufBytes)
                 if (candidate != null) {
@@ -126,15 +131,15 @@ internal class AndroidMicAudioInput : MicAudioInput {
 
 /**
  * Client-side wireless microphone engine: joins a MusicCabin Host over LAN HTTP,
- * captures 10 ms mono PCM frames, tracks host clock offset via PING/PONG, and streams
- * low-latency UDP packets.
+ * captures 5 ms mono PCM frames, tracks host clock offset via PING/PONG, and streams
+ * low-latency QoS-tagged UDP packets.
  */
 internal class WirelessMicClientEngine(
     private val hostAddressRaw: String,
     private val pairingCode: String,
     private val singerName: String,
     initialGain: Float = DEFAULT_CLIENT_GAIN,
-    private val audioInputFactory: () -> MicAudioInput = { AndroidMicAudioInput() },
+    private val audioInputFactory: (() -> MicAudioInput)? = null,
     private val onStateChanged: (WirelessMicClientState) -> Unit,
     private val onStopped: () -> Unit = {},
 ) {
@@ -252,7 +257,7 @@ internal class WirelessMicClientEngine(
         hostClock.push(joinSentMonoMs, joinResponse.hostClockMs, joinReceivedMonoMs)
 
         val input = try {
-            audioInputFactory()
+            audioInputFactory?.invoke() ?: AndroidMicAudioInput(joinResponse.sampleRate)
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Failed to open AudioRecord")
             sendLeaveHttp(resolvedHost, resolvedControlPort, joinResponse.token)
@@ -265,6 +270,7 @@ internal class WirelessMicClientEngine(
             DatagramSocket().apply {
                 soTimeout = 300
                 sendBufferSize = 128 * 1024
+                runCatching { trafficClass = WirelessMicConstants.UDP_TRAFFIC_CLASS_VOICE }
             }
         } catch (e: Exception) {
             runCatching { input.close() }
@@ -306,16 +312,22 @@ internal class WirelessMicClientEngine(
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
         val rate = input.sampleRate
         val frameSamples = (rate * WirelessMicConstants.FRAME_DURATION_MS / 1000)
-            .coerceIn(160, WirelessMicConstants.MAX_PACKET_SAMPLES)
+            .coerceIn(120, WirelessMicConstants.MAX_PACKET_SAMPLES)
         val pcmBuf = ShortArray(frameSamples)
         val txBuf = ByteArray(WirelessMicConstants.HEADER_BYTES + frameSamples * 2)
+        val txPacket = DatagramPacket(txBuf, txBuf.size, targetInet, resolvedUdpPort)
         val pingBuf = ByteArray(WirelessMicConstants.HEADER_BYTES)
+        val pingPacket = DatagramPacket(pingBuf, pingBuf.size, targetInet, resolvedUdpPort)
         val frameClock = FrameClock(rate)
 
         var sampleIndex = 0L
         var pingSeq = 0L
-        var lastPingMonoMs = monotonicMs() - WirelessMicConstants.PING_INTERVAL_MS
+        val liveStartMonoMs = monotonicMs()
+        // Burst initial pings (0, 60, 120, 200, 300 ms, matching KeyUp) to lock clock offset quickly.
+        var burstPingIdx = 0
+        var lastPingMonoMs = liveStartMonoMs
         var lastUiMonoMs = 0L
+        sendPing(sock, pingPacket, pingBuf, ++pingSeq, localClockMs())
 
         try {
             while (running.get() && !kickedByHost) {
@@ -331,7 +343,7 @@ internal class WirelessMicClientEngine(
                     val nowMonoLong = monotonicMs()
                     if (nowMonoLong - lastPingMonoMs >= WirelessMicConstants.PING_INTERVAL_MS) {
                         lastPingMonoMs = nowMonoLong
-                        sendPing(sock, targetInet, pingBuf, ++pingSeq, localClockMs())
+                        sendPing(sock, pingPacket, pingBuf, ++pingSeq, localClockMs())
                     }
                     if (nowMonoLong - lastHostActivityMonoMs > WirelessMicConstants.HOST_TIMEOUT_MS) {
                         hostTimedOut = true
@@ -367,8 +379,8 @@ internal class WirelessMicClientEngine(
                     Double.NaN
                 }
 
-                val pkt = WirelessMicPacket(
-                    type = WirelessMicConstants.TYPE_AUDIO,
+                val len = WirelessMicPacket.encodeAudioInto(
+                    target = txBuf,
                     token = sessionToken,
                     sampleCount = readCount,
                     flags = if (isMuted) WirelessMicConstants.FLAG_MUTED else 0,
@@ -377,18 +389,30 @@ internal class WirelessMicClientEngine(
                     timestampMs = captureAtHostMs,
                     samples = pcmBuf,
                 )
-                val len = pkt.encode(txBuf)
+                txPacket.length = len
                 try {
-                    sock.send(DatagramPacket(txBuf, len, targetInet, resolvedUdpPort))
+                    sock.send(txPacket)
                 } catch (_: IOException) {
                     if (!running.get()) break
                 }
                 sampleIndex += readCount
 
                 val nowMonoLong = monotonicMs()
-                if (nowMonoLong - lastPingMonoMs >= WirelessMicConstants.PING_INTERVAL_MS) {
+                val elapsedSinceLive = nowMonoLong - liveStartMonoMs
+                if (burstPingIdx < INITIAL_PING_OFFSETS_MS.size &&
+                    elapsedSinceLive >= INITIAL_PING_OFFSETS_MS[burstPingIdx] &&
+                    nowMonoLong - lastPingMonoMs >= 40L
+                ) {
+                    while (burstPingIdx < INITIAL_PING_OFFSETS_MS.size &&
+                        elapsedSinceLive >= INITIAL_PING_OFFSETS_MS[burstPingIdx]
+                    ) {
+                        burstPingIdx++
+                    }
                     lastPingMonoMs = nowMonoLong
-                    sendPing(sock, targetInet, pingBuf, ++pingSeq, nowMono)
+                    sendPing(sock, pingPacket, pingBuf, ++pingSeq, nowMono)
+                } else if (nowMonoLong - lastPingMonoMs >= WirelessMicConstants.PING_INTERVAL_MS) {
+                    lastPingMonoMs = nowMonoLong
+                    sendPing(sock, pingPacket, pingBuf, ++pingSeq, nowMono)
                 }
 
                 if (nowMonoLong - lastHostActivityMonoMs > WirelessMicConstants.HOST_TIMEOUT_MS) {
@@ -438,7 +462,7 @@ internal class WirelessMicClientEngine(
 
     private fun sendPing(
         sock: DatagramSocket,
-        targetInet: InetAddress,
+        pingPacket: DatagramPacket,
         pingBuf: ByteArray,
         seq: Long,
         sentMonoMs: Double,
@@ -454,7 +478,8 @@ internal class WirelessMicClientEngine(
             timestampMs = sentMonoMs,
         )
         val pLen = ping.encode(pingBuf)
-        runCatching { sock.send(DatagramPacket(pingBuf, pLen, targetInet, resolvedUdpPort)) }
+        pingPacket.length = pLen
+        runCatching { sock.send(pingPacket) }
     }
 
     private fun sendByePacketOnce(
@@ -634,6 +659,7 @@ internal class WirelessMicClientEngine(
 
     companion object {
         private const val TAG = "WirelessMicClientEngine"
+        private val INITIAL_PING_OFFSETS_MS = longArrayOf(60L, 120L, 200L, 300L)
         const val MIN_CLIENT_GAIN = 0.5f
         const val MAX_CLIENT_GAIN = 4.0f
         const val DEFAULT_CLIENT_GAIN = 1.5f
