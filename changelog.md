@@ -4,6 +4,28 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.32
+
+### 中文
+
+- 改善 **TV 與手機相框 KTV 影片模式（MV）**進出相框頁面時的音訊連續性與偶發從頭重播問題：
+  - **消除進出相框時的 `AudioTrack` 重建斷訊**：固定播放器的 `AudioAttributes` 為 `AUDIO_CONTENT_TYPE_MUSIC`（不再於 `MOVIE` 與 `MUSIC` 之間反覆切換而觸發 Media3 `DefaultAudioSink.reconfigureAndFlush()`），並在歌曲已掛載 MV 視訊軌期間維持 Audio Offload 狀態穩定與等冪檢查，避免退出與重新進入相框時發生短暫斷音。
+  - **新增相框 MV 模式 5 秒退出寬限期**：退出相框 KTV 或短暫切換相片／影片模式時，延遲 5 秒才停用視訊軌；若於 5 秒內重新進入相框 KTV，可直接重用進行中的硬解視訊軌無縫續播，逾時後再靜音停用視訊軌且不影響音訊輸出。
+  - **修正進出相框與 MV 重建時偶發音樂從頭重播（跳回 0:00）**：
+    - 在 `replaceMediaItemForVideoState()` 重建 `MergingMediaSource` 期間略過合成的 `onMediaItemTransition` 與暫態 `STATE_ENDED` 回呼，避免隨機播放／單曲循環／清單循環或音訊退回保護被誤清空而跳回開頭。
+    - 加入 `VideoTransitionPositionGuard`，在 MV 重建、重試或退回純音訊期間若播放器暫時回報 `0 ms`，自動保留切換前的實際播放進度。
+    - 將 `MergingMediaPeriod` 重開視訊軌時可能拋出的 `"Children enabled at different positions"` 與 `IllegalMergeException` 納入 `isVideoTrackError()`，改由原進度平順退回純音訊播放而不清快取重試；版本 code 358，無資料庫 schema 變更。
+
+### English
+
+- Improved audio continuity and eliminated intermittent restarts to `0:00` when exiting and re-entering **Photo Frame KTV in MV (video) mode** on both Android TV and phone:
+  - **Eliminated `AudioTrack` flush dropouts on frame enter/exit**: Kept player `AudioAttributes` fixed at `AUDIO_CONTENT_TYPE_MUSIC` instead of toggling between `MOVIE` and `MUSIC` (which triggered Media3's `DefaultAudioSink.reconfigureAndFlush()`), made `setOffloadEnabled()` idempotent, and avoided mid-song offload bounces while a `MergingMediaSource` is attached.
+  - **Added a 5-second Photo Frame MV release grace window**: Exiting Photo Frame KTV or briefly toggling between Photo and MV modes now keeps the video track warm for 5 seconds so quick re-entry rebinds the live hardware decoder seamlessly with zero audio glitch, and cleanly disables video decoding afterward without disturbing audio.
+  - **Fixed intermittent restarts to `0:00` during MV transitions and fallbacks**:
+    - Ignored synthetic `onMediaItemTransition` and transient `STATE_ENDED` callbacks fired synchronously during in-place `replaceMediaItemForVideoState()` rebuilds so shuffle/repeat handlers and fallback guards are not disrupted.
+    - Added `VideoTransitionPositionGuard` to preserve the pre-transition playback position if a transient video error or rebuild reports `0 ms` before `STATE_READY`.
+    - Classified `MergingMediaPeriod`'s `"Children enabled at different positions"` `IllegalStateException` and `MergingMediaSource.IllegalMergeException` in `isVideoTrackError()` so re-enabling a non-seekable video track falls back cleanly to audio-only at the current position instead of clearing cache and retrying; version code 358, no database schema change.
+
 ## 13.8.31
 
 ### 中文

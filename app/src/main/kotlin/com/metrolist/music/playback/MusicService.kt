@@ -584,6 +584,11 @@ class MusicService :
     private var cachedMusicVideoPlayback = false
     // Active Photo Frame KTV screens explicitly switched to MV mode (ref-counted by screen token).
     private val frameMvModeTokens = VideoRenderTokenRegistry()
+    // Grace window after leaving Photo Frame KTV in MV mode so brief exits (e.g. checking the
+    // queue or backing out and re-entering) keep the video track alive without re-seeking or
+    // rebuilding the MediaSource.
+    @Volatile
+    private var frameMvModeDisableJob: Job? = null
     @Volatile
     private var cachedMusicVideoQuality: MusicVideoQuality = MusicVideoQuality.P480
     // Active foreground UI surfaces rendering video frames (e.g. Thumbnail vs. MvKtvScreen).
@@ -592,6 +597,7 @@ class MusicService :
     // screen handoffs (e.g. Thumbnail <-> MvKtvScreen) reuse the live MediaCodec and video buffer.
     @Volatile
     private var videoRenderDisableJob: Job? = null
+    private val videoTransitionPositionGuard = VideoTransitionPositionGuard()
     val currentVideoQualityLabel = MutableStateFlow<String?>(null)
     val currentAvailableVideoQualities = MutableStateFlow<List<MusicVideoQuality>>(emptyList())
     private val availableVideoQualitiesByMediaId =
@@ -1432,6 +1438,9 @@ class MusicService :
                     val previous = cachedMusicVideoPlayback
                     val wasEffectivelyEnabled = isMusicVideoPlaybackEnabled()
                     cachedMusicVideoPlayback = enabled
+                    if (!enabled && !frameMvModeTokens.isActive()) {
+                        cancelPendingFrameMvModeDisable()
+                    }
                     val nowEffectivelyEnabled = isMusicVideoPlaybackEnabled()
                     if (previous != enabled && nowEffectivelyEnabled != wasEffectivelyEnabled) {
                         if (!nowEffectivelyEnabled) {
@@ -2303,7 +2312,7 @@ class MusicService :
                         activeVideoTargetMediaId = mediaId
                         val desired = desiredVideoStateFor(updatedItem, allowVideo = true)
                         if (desired.attached && builtMediaSourceState[mediaId] != desired) {
-                            val position = currentPlayer.currentPosition.coerceAtLeast(0L)
+                            val position = videoTransitionPositionGuard.resolveAndRemember(mediaId, currentPlayer.currentPosition)
                             val wasPlaying = currentPlayer.playWhenReady
                             Timber.tag(TAG).i(
                                 "Corrected musicVideoType=$resolvedMusicVideoType for $mediaId; upgrading to MergingMediaSource (${desired.qualityName})",
@@ -3780,7 +3789,16 @@ class MusicService :
         mediaItem: MediaItem?,
         reason: Int,
     ) {
+        // In-place MV source rebuilds call replaceMediaItem(), which transiently removes and
+        // re-adds the active index before seekTo(index, position) restores playback. Ignore that
+        // synthetic transition so fallback guards, scrobbling, and queue trackers stay intact.
+        if (pendingVideoRebuildMediaId != null) {
+            return
+        }
         val previousMediaId = lastTransitionedMediaId
+        if (mediaItem?.mediaId != previousMediaId) {
+            videoTransitionPositionGuard.clear()
+        }
         previousMediaId?.let { prevId ->
             videoAudioFallbackMediaIds.remove(prevId)
             videoUrlRetryAttemptedMediaIds.remove(prevId)
@@ -3932,6 +3950,9 @@ class MusicService :
     override fun onPlaybackStateChanged(
         @Player.State playbackState: Int,
     ) {
+        if (pendingVideoRebuildMediaId != null && playbackState == Player.STATE_ENDED) {
+            return
+        }
         if (playbackState == Player.STATE_ENDED) {
             // Check sleep timer guard - don't autoplay/repeat if sleep timer will pause
             val shouldPauseForSleepTimer =
@@ -3975,6 +3996,9 @@ class MusicService :
         }
 
         if (playbackState == Player.STATE_READY) {
+            if (pendingVideoRebuildMediaId == null) {
+                videoTransitionPositionGuard.clear()
+            }
             consecutivePlaybackErr = 0
             retryCount = 0
             waitingForNetworkConnection.value = false
@@ -5220,22 +5244,30 @@ class MusicService :
         return currentPlayer.getMediaItemAt(nextIndex).metadata?.isVideoSong == true
     }
 
+    private fun isFrameMvModeEffectivelyActive(): Boolean =
+        frameMvModeTokens.isActive() || frameMvModeDisableJob?.isActive == true
+
+    private fun cancelPendingFrameMvModeDisable() {
+        frameMvModeDisableJob?.cancel()
+        frameMvModeDisableJob = null
+    }
+
     /**
      * Whether MV video attachment/decoding is currently allowed:
      * - Phone / head unit: enabled by [MusicVideoPlaybackKey] OR while a Photo Frame KTV screen is switched to MV mode.
      * - Android TV: audio-only everywhere except while TV Photo Frame KTV is explicitly switched to MV mode.
      */
     private fun isMusicVideoPlaybackEnabled(): Boolean {
-        val frameActive = frameMvModeTokens.isActive()
+        val frameActive = isFrameMvModeEffectivelyActive()
         return if (isAndroidTv(this)) frameActive else (cachedMusicVideoPlayback || frameActive)
     }
 
     fun acquireFrameMvMode(token: String) {
         val wasEnabled = isMusicVideoPlaybackEnabled()
+        cancelPendingFrameMvModeDisable()
         frameMvModeTokens.acquire(token)
         val nowEnabled = isMusicVideoPlaybackEnabled()
         if (nowEnabled != wasEnabled) {
-            applyVideoTrackSelection()
             applyPlaybackAudioRouting()
             if (nowEnabled && playerInitialized.value) {
                 ensureCurrentVideoSourceAttachedIfNeeded()
@@ -5244,19 +5276,22 @@ class MusicService :
     }
 
     fun releaseFrameMvMode(token: String) {
-        val wasEnabled = isMusicVideoPlaybackEnabled()
         frameMvModeTokens.release(token)
-        val nowEnabled = isMusicVideoPlaybackEnabled()
-        if (nowEnabled != wasEnabled) {
-            if (!nowEnabled) {
-                if (!videoRenderTokens.isActive()) {
-                    cancelPendingVideoRenderDisable()
+        if (frameMvModeTokens.isActive()) {
+            cancelPendingFrameMvModeDisable()
+            return
+        }
+        if (frameMvModeDisableJob?.isActive == true) return
+        frameMvModeDisableJob = scope.launch(Dispatchers.Main.immediate) {
+            delay(FRAME_MV_MODE_RELEASE_GRACE_MS)
+            frameMvModeDisableJob = null
+            if (!frameMvModeTokens.isActive()) {
+                if (!isMusicVideoPlaybackEnabled()) {
+                    currentVideoQualityLabel.value = null
+                    currentAvailableVideoQualities.value = emptyList()
                 }
-                currentVideoQualityLabel.value = null
-                currentAvailableVideoQualities.value = emptyList()
+                applyPlaybackAudioRouting()
             }
-            applyVideoTrackSelection()
-            applyPlaybackAudioRouting()
         }
     }
 
@@ -5290,7 +5325,9 @@ class MusicService :
         dataStore.shouldHideVideoSongsInApp()
 
     private fun isVideoRenderEffectivelyActive(): Boolean =
-        videoRenderTokens.isActive() || videoRenderDisableJob?.isActive == true
+        videoRenderTokens.isActive() ||
+            videoRenderDisableJob?.isActive == true ||
+            frameMvModeDisableJob?.isActive == true
 
     private fun cancelPendingVideoRenderDisable() {
         videoRenderDisableJob?.cancel()
@@ -5388,7 +5425,7 @@ class MusicService :
         if (builtMediaSourceState[item.mediaId] == desired) return
         val index = currentPlayer.currentMediaItemIndex
         if (index == C.INDEX_UNSET) return
-        val position = currentPlayer.currentPosition.coerceAtLeast(0L)
+        val position = videoTransitionPositionGuard.resolveAndRemember(item.mediaId, currentPlayer.currentPosition)
         val wasPlaying = currentPlayer.playWhenReady
         val itemMeta = item.metadata
         val resolvedType =
@@ -5454,7 +5491,7 @@ class MusicService :
         if (item.mediaId != mediaId) return
         val index = currentPlayer.currentMediaItemIndex
         if (index == C.INDEX_UNSET) return
-        val position = currentPlayer.currentPosition.coerceAtLeast(0L)
+        val position = videoTransitionPositionGuard.resolveAndRemember(mediaId, currentPlayer.currentPosition)
         val wasPlaying = currentPlayer.playWhenReady
         currentPlayer.seekTo(index, position)
         currentPlayer.prepare()
@@ -5473,7 +5510,7 @@ class MusicService :
         if (item.mediaId != mediaId) return
         val index = currentPlayer.currentMediaItemIndex
         if (index == C.INDEX_UNSET) return
-        val position = currentPlayer.currentPosition.coerceAtLeast(0L)
+        val position = videoTransitionPositionGuard.resolveAndRemember(mediaId, currentPlayer.currentPosition)
         val wasPlaying = currentPlayer.playWhenReady
         // MusicVideoAwareMediaSource.canUpdateMediaItem returns false because videoAudioFallbackMediaIds
         // now contains mediaId, forcing ExoPlayer to recreate an audio-only MediaSource.
@@ -5483,22 +5520,25 @@ class MusicService :
         if (wasPlaying) currentPlayer.play()
     }
 
-    /** Routes audio focus and offload according to whether the current item renders video. */
+    /**
+     * Routes audio offload and video track selection according to MV state.
+     *
+     * AudioAttributes intentionally stay fixed at `USAGE_MEDIA` + `AUDIO_CONTENT_TYPE_MUSIC`
+     * (configured in [createPlayer]) because flipping between `CONTENT_TYPE_MOVIE` and
+     * `CONTENT_TYPE_MUSIC` forces Media3's `DefaultAudioSink` to call `reconfigureAndFlush()`,
+     * causing an audible AudioTrack dropout on every Photo Frame KTV enter/exit.
+     */
     private fun applyPlaybackAudioRouting() {
         val currentPlayer = try {
             player
         } catch (_: Exception) {
             return
         }
-        val isVideo = isMusicVideoPlaybackEnabled() && isCurrentItemVideoSong()
-        currentPlayer.setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(if (isVideo) C.AUDIO_CONTENT_TYPE_MOVIE else C.AUDIO_CONTENT_TYPE_MUSIC)
-                .build(),
-            false,
-        )
-        currentPlayer.setOffloadEnabled(if (isVideo) false else cachedAudioOffload)
+        val currentId = currentPlayer.currentMediaItem?.mediaId
+        val hasAttachedVideoSource = currentId != null && builtMediaSourceState[currentId]?.attached == true
+        val disableOffloadForVideo =
+            (isMusicVideoPlaybackEnabled() && isCurrentItemVideoSong()) || hasAttachedVideoSource
+        currentPlayer.setOffloadEnabled(if (disableOffloadForVideo) false else cachedAudioOffload)
         applyVideoTrackSelection()
     }
 
@@ -5586,7 +5626,7 @@ class MusicService :
             return
         }
         val mediaId = item.mediaId
-        val position = currentPlayer.currentPosition
+        val position = videoTransitionPositionGuard.resolveAndRemember(mediaId, currentPlayer.currentPosition)
         val index = currentPlayer.currentMediaItemIndex
         val wasPlaying = currentPlayer.playWhenReady
         songUrlCache.remove(mediaId)
@@ -6309,7 +6349,9 @@ class MusicService :
         if (cachedPreference(PersistentQueueKey, true)) {
             saveQueueToDisk()
         }
+        cancelPendingFrameMvModeDisable()
         cancelPendingVideoRenderDisable()
+        videoTransitionPositionGuard.clear()
         screenOffHandler.removeCallbacks(screenOffTimeout)
         screenOffHandler.removeCallbacks(pauseTimeout)
         if (DiscordRpcManager.isReady()) {
@@ -7191,6 +7233,7 @@ class MusicService :
         private const val MAX_GAIN_MB = 300 // Maximum gain in millibels (3 dB)
         private const val MIN_GAIN_MB = -1500 // Minimum gain in millibels (-15 dB)
         private const val VIDEO_RENDER_RELEASE_DEBOUNCE_MS = 350L
+        private const val FRAME_MV_MODE_RELEASE_GRACE_MS = 5_000L
 
         private const val TAG = "MusicService"
 

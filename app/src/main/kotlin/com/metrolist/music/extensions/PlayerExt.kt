@@ -110,17 +110,18 @@ fun Player.findNextMediaItemById(mediaId: String): MediaItem? {
 }
 
 fun Player.setOffloadEnabled(enabled: Boolean) {
+    val targetMode =
+        if (enabled) {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+        } else {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        }
+    if (trackSelectionParameters.audioOffloadPreferences.audioOffloadMode == targetMode) return
     trackSelectionParameters = trackSelectionParameters.buildUpon()
         .setAudioOffloadPreferences(
             TrackSelectionParameters.AudioOffloadPreferences
                 .Builder()
-                .setAudioOffloadMode(
-                    if (enabled) {
-                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-                    } else {
-                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
-                    }
-                )
+                .setAudioOffloadMode(targetMode)
                 .build()
         ).build()
 }

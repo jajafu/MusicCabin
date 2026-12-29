@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.source.BaseMediaSource
 import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SinglePeriodTimeline
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
@@ -223,6 +224,49 @@ class MusicVideoPlaybackHelpersTest {
         )
         assertTrue(isVideoTrackError(videoInitErr, "#video"))
         assertFalse(isVideoTrackError(audioInitErr, "#video"))
+    }
+
+    @Test
+    fun isVideoTrackError_detectsMergingTrackAlignmentFailuresWithoutMisclassifyingOtherIllegalStates() {
+        val alignmentErr = PlaybackException(
+            "Source error",
+            IllegalStateException("Children enabled at different positions."),
+            PlaybackException.ERROR_CODE_UNSPECIFIED,
+        )
+        val mergeErr = PlaybackException(
+            "Source error",
+            MergingMediaSource.IllegalMergeException(MergingMediaSource.IllegalMergeException.REASON_PERIOD_COUNT_MISMATCH),
+            PlaybackException.ERROR_CODE_UNSPECIFIED,
+        )
+        val unrelatedErr = PlaybackException(
+            "Source error",
+            IllegalStateException("Unexpected audio sink state"),
+            PlaybackException.ERROR_CODE_UNSPECIFIED,
+        )
+
+        assertTrue(isVideoTrackError(alignmentErr, "#video"))
+        assertTrue(isVideoTrackError(mergeErr, "#video"))
+        assertFalse(isVideoTrackError(unrelatedErr, "#video"))
+    }
+
+    @Test
+    fun videoTransitionPositionGuard_preservesPositionAcrossTransientZeroAndClears() {
+        val guard = VideoTransitionPositionGuard()
+
+        assertEquals(42_500L, guard.resolveAndRemember("songA", 42_500L))
+        // Transient 0 position during error/fallback for the same song restores saved position.
+        assertEquals(42_500L, guard.resolveAndRemember("songA", 0L))
+        // Advancing playback updates saved position.
+        assertEquals(61_000L, guard.resolveAndRemember("songA", 61_000L))
+        // Different song must never inherit songA's saved position.
+        assertEquals(0L, guard.resolveAndRemember("songB", 0L))
+
+        // Explicit clear drops saved position.
+        assertEquals(15_000L, guard.resolveAndRemember("songB", 15_000L))
+        guard.clear("songA")
+        assertEquals(15_000L, guard.resolveAndRemember("songB", 0L))
+        guard.clear()
+        assertEquals(0L, guard.resolveAndRemember("songB", 0L))
     }
 
     @Test

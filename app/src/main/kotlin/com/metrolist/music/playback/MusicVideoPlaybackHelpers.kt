@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.Allocator
@@ -262,10 +263,46 @@ internal class MusicVideoAwareMediaSource(
 }
 
 /**
+ * Remembers the pre-transition playback position across MV source rebuilds, retries, and
+ * audio-only fallbacks so a transient error occurring before `STATE_READY` (when ExoPlayer
+ * may temporarily report position 0) does not restart the song from the beginning.
+ */
+internal class VideoTransitionPositionGuard {
+    private var mediaId: String? = null
+    private var savedPositionMs: Long = 0L
+
+    @Synchronized
+    fun resolveAndRemember(
+        targetMediaId: String,
+        currentPositionMs: Long,
+    ): Long {
+        val safeCurrent = currentPositionMs.coerceAtLeast(0L)
+        val resolved =
+            when {
+                safeCurrent > 0L -> safeCurrent
+                mediaId == targetMediaId && savedPositionMs > 0L -> savedPositionMs
+                else -> 0L
+            }
+        mediaId = targetMediaId
+        savedPositionMs = resolved
+        return resolved
+    }
+
+    @Synchronized
+    fun clear(targetMediaId: String? = null) {
+        if (targetMediaId == null || mediaId == targetMediaId) {
+            mediaId = null
+            savedPositionMs = 0L
+        }
+    }
+}
+
+/**
  * Returns true only when [error] clearly originates from the adaptive MV video track
  * (video DataSource unavailable, HTTP error on a `#video` or `#video:<quality>` DataSpec key,
- * or video MediaCodec initialization/decoding failure) so expired audio URLs are never
- * misclassified as MV errors.
+ * video MediaCodec initialization/decoding failure, or `MergingMediaSource`/`MergingMediaPeriod`
+ * track-alignment failure when re-enabling the video child track) so expired audio URLs are
+ * never misclassified as MV errors.
  */
 @UnstableApi
 internal fun isVideoTrackError(
@@ -277,6 +314,12 @@ internal fun isVideoTrackError(
     while (current != null && depth < 16) {
         when (current) {
             is VideoStreamUnavailableException -> return true
+            is MergingMediaSource.IllegalMergeException -> return true
+            is IllegalStateException -> {
+                if (current.message?.contains("Children enabled at different positions", ignoreCase = true) == true) {
+                    return true
+                }
+            }
             is HttpDataSource.HttpDataSourceException -> {
                 val key = current.dataSpec.key
                 return key != null &&
