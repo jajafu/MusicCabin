@@ -43,8 +43,20 @@ val releaseKeyAlias =
 val releaseKeyPassword =
     System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
         ?: releaseSigningProperties.getProperty("keyPassword").orEmpty()
+val gmsUpdaterApiBase =
+    (System.getenv("GMS_UPDATER_API_BASE")?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty("GMS_UPDATER_API_BASE").orEmpty())
+        .trim()
+        .trimEnd('/')
+val gmsUpdaterToken =
+    (System.getenv("GMS_UPDATER_TOKEN")?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty("GMS_UPDATER_TOKEN").orEmpty())
+        .trim()
 val persistentDebugKeystoreFile = file("persistent-debug.keystore")
 val workflowDebugKeystoreFile = debugKeystorePathOverride?.let(::file)
+
+fun quoteBuildConfigString(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 plugins {
     id("com.android.application")
@@ -144,10 +156,16 @@ android {
         applicationId = applicationIdOverride ?: baseApplicationId
         minSdk = 26
         targetSdk = 36
-        versionCode = 358
-        versionName = "13.8.32"
+        versionCode = 359
+        versionName = "13.8.33"
         buildConfigField("boolean", "PHOTO_FRAME_V2_AVAILABLE", "false")
         buildConfigField("boolean", "DRIVE_OAUTH_AVAILABLE", "false")
+        buildConfigField(
+            "String",
+            "UPDATER_API_BASE",
+            quoteBuildConfigString("https://api.github.com/repos/jajafu/MusicCabin"),
+        )
+        buildConfigField("String", "UPDATER_TOKEN", "\"\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -176,7 +194,7 @@ android {
             buildConfigField("Boolean", "UPDATER_AVAILABLE", "true")
         }
 
-        // GMS - separate self-installed app with gcast and Drive, no GitHub updater
+        // GMS - separate self-installed app with gcast and Drive; optional private updater via build secrets
         create("gms") {
             dimension = "variant"
             if (applicationIdOverride == null) {
@@ -185,7 +203,9 @@ android {
             buildConfigField("boolean", "PHOTO_FRAME_V2_AVAILABLE", photoFrameV2Enabled.toString())
             buildConfigField("boolean", "DRIVE_OAUTH_AVAILABLE", photoFrameDriveEnabled.toString())
             buildConfigField("Boolean", "CAST_AVAILABLE", "true")
-            buildConfigField("Boolean", "UPDATER_AVAILABLE", "false")
+            buildConfigField("Boolean", "UPDATER_AVAILABLE", gmsUpdaterApiBase.isNotEmpty().toString())
+            buildConfigField("String", "UPDATER_API_BASE", quoteBuildConfigString(gmsUpdaterApiBase))
+            buildConfigField("String", "UPDATER_TOKEN", quoteBuildConfigString(gmsUpdaterToken))
         }
 
         // IzzyOnDroid - no gcast, no updater - the ONLY F-droid compliant build
@@ -193,6 +213,8 @@ android {
             dimension = "variant"
             buildConfigField("Boolean", "CAST_AVAILABLE", "false")
             buildConfigField("Boolean", "UPDATER_AVAILABLE", "false")
+            buildConfigField("String", "UPDATER_API_BASE", "\"\"")
+            buildConfigField("String", "UPDATER_TOKEN", "\"\"")
         }
     }
 

@@ -1,13 +1,23 @@
-name: Build & Release MusicCabin Foss
+name: Build & Release MusicCabin
 
 on:
   workflow_dispatch:
+    inputs:
+      release_foss:
+        description: "Build and publish FOSS release to public repository"
+        type: boolean
+        default: true
+      release_gms:
+        description: "Build and publish GMS release to private repository"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: ${{ inputs.release_foss }}
     runs-on: ubuntu-latest
     outputs:
       artifact_name: ${{ steps.apk.outputs.artifact_name }}
@@ -83,7 +93,7 @@ jobs:
           retention-days: 14
 
   release:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ inputs.release_foss && github.ref == 'refs/heads/main' }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -174,5 +184,158 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "MusicCabin $TAG" \
+            --notes-file "$NOTES_FILE" \
+            --latest
+
+  build-and-release-gms:
+    if: ${{ inputs.release_gms }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Read app version
+        id: version
+        run: |
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          java-version: "21"
+          distribution: temurin
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-cleanup: on-success
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Decode GMS release keystore
+        env:
+          GMS_RELEASE_KEYSTORE_BASE64: ${{ secrets.GMS_RELEASE_KEYSTORE_BASE64 }}
+          GMS_RELEASE_STORE_PASSWORD: ${{ secrets.GMS_RELEASE_STORE_PASSWORD }}
+          GMS_RELEASE_KEY_ALIAS: ${{ secrets.GMS_RELEASE_KEY_ALIAS }}
+          GMS_RELEASE_KEY_PASSWORD: ${{ secrets.GMS_RELEASE_KEY_PASSWORD }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          GMS_UPDATER_API_BASE: ${{ secrets.GMS_UPDATER_API_BASE }}
+          GMS_UPDATER_TOKEN: ${{ secrets.GMS_UPDATER_TOKEN }}
+        run: |
+          KEYSTORE_B64="${GMS_RELEASE_KEYSTORE_BASE64:-$RELEASE_KEYSTORE_BASE64}"
+          STORE_PW="${GMS_RELEASE_STORE_PASSWORD:-$RELEASE_STORE_PASSWORD}"
+          ALIAS="${GMS_RELEASE_KEY_ALIAS:-$RELEASE_KEY_ALIAS}"
+          KEY_PW="${GMS_RELEASE_KEY_PASSWORD:-$RELEASE_KEY_PASSWORD}"
+
+          for var_name in KEYSTORE_B64 STORE_PW ALIAS KEY_PW GMS_UPDATER_API_BASE GMS_UPDATER_TOKEN; do
+            if [ -z "${!var_name}" ]; then
+              echo "::error::Missing required GMS release secret ($var_name)."
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > app/ci-gms-release.keystore
+
+      - name: Build and lint GMS Release APK
+        env:
+          METROLIST_RELEASE_KEYSTORE_PATH: ci-gms-release.keystore
+          STORE_PASSWORD: ${{ secrets.GMS_RELEASE_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.GMS_RELEASE_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.GMS_RELEASE_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
+          GMS_UPDATER_API_BASE: ${{ secrets.GMS_UPDATER_API_BASE }}
+          GMS_UPDATER_TOKEN: ${{ secrets.GMS_UPDATER_TOKEN }}
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+        run: ./gradlew :app:assembleGmsRelease :app:lintGmsRelease --console=plain --warning-mode summary
+
+      # Never upload the GMS APK as a public Actions artifact: it is signed with
+      # the private GMS key and embeds the private updater endpoint and token.
+      - name: Publish GMS Release to private repository
+        if: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ secrets.GMS_RELEASE_TOKEN }}
+          GMS_UPDATER_API_BASE: ${{ secrets.GMS_UPDATER_API_BASE }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Missing GMS_RELEASE_TOKEN."
+            exit 1
+          fi
+
+          NORMALIZED_API_BASE="${GMS_UPDATER_API_BASE%/}"
+          API_PREFIX="https://api.github.com/repos/"
+          if [[ "$NORMALIZED_API_BASE" != "$API_PREFIX"* ]]; then
+            echo "::error::GMS_UPDATER_API_BASE must start with $API_PREFIX"
+            exit 1
+          fi
+
+          GMS_RELEASE_REPO="${NORMALIZED_API_BASE#$API_PREFIX}"
+          echo "::add-mask::$GMS_RELEASE_REPO"
+
+          TAG="v${VERSION_NAME}-car-gms"
+          RELEASE_NAME="MusicCabin-v${VERSION_NAME}-car-gms.apk"
+          APK="$RUNNER_TEMP/${RELEASE_NAME}"
+          cp app/build/outputs/apk/gms/release/app-gms-release.apk "$APK"
+
+          NOTES_FILE="$RUNNER_TEMP/gms-release-notes.md"
+          CHANGELOG_SECTION="$RUNNER_TEMP/gms-changelog-section.md"
+
+          awk -v heading="## ${VERSION_NAME}" '
+            $0 == heading { capture = 1 }
+            capture && $0 != heading && $0 ~ /^## / { exit }
+            capture { print }
+          ' changelog.md > "$CHANGELOG_SECTION"
+
+          if [ ! -s "$CHANGELOG_SECTION" ]; then
+            echo "::error::changelog.md is missing the ## ${VERSION_NAME} release notes."
+            exit 1
+          fi
+
+          {
+            echo "# MusicCabin $TAG"
+            echo
+            echo "## What's changed"
+            tail -n +2 "$CHANGELOG_SECTION"
+
+            echo
+            echo "## Build"
+            echo "- GMS Release APK signed with the private GMS release key."
+            echo "- In-place updates require the same package ID and signing key."
+          } > "$NOTES_FILE"
+
+          NOTES_SIZE="$(wc -c < "$NOTES_FILE")"
+          if [ "$NOTES_SIZE" -gt 120000 ]; then
+            echo "::error::Release notes are ${NOTES_SIZE} bytes; keep the current changelog entry below 120000 bytes."
+            exit 1
+          fi
+
+          if gh release view "$TAG" --repo "$GMS_RELEASE_REPO" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --repo "$GMS_RELEASE_REPO" \
+              --title "MusicCabin v${VERSION_NAME}-car (GMS)" \
+              --notes-file "$NOTES_FILE" \
+              --latest
+
+            if gh release view "$TAG" \
+              --repo "$GMS_RELEASE_REPO" \
+              --json assets \
+              --jq '.assets[].name' | grep -Fxq "$RELEASE_NAME"; then
+              echo "Private GMS release $TAG notes updated; $RELEASE_NAME already exists."
+              exit 0
+            fi
+
+            gh release upload "$TAG" "$APK" --repo "$GMS_RELEASE_REPO"
+            exit 0
+          fi
+
+          gh release create "$TAG" "$APK" \
+            --repo "$GMS_RELEASE_REPO" \
+            --title "MusicCabin v${VERSION_NAME}-car (GMS)" \
             --notes-file "$NOTES_FILE" \
             --latest

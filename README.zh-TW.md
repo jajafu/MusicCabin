@@ -63,7 +63,7 @@ MusicCabin 是 [Metrolist](https://github.com/MetrolistGroup/Metrolist) 的 Andr
 
 - **音樂錄影帶播放與全螢幕 MV KTV**：設定 → 播放與音訊可開啟（預設關），並可選擇目標畫質（`480p` / `720p` / `1080p`，預設 `480p`，調整後會記憶並套用於後續所有 MV）。採用 Media3 `MergingMediaSource` 零轉碼即時同步合併視訊與音訊分離軌，嚴格優先 H.264 硬體解碼與 30fps（兼顧車機效能與省流），同時完整保留原本的高音質、等化器與人聲消除。播放頁影片左上角提供「切換純音訊（同步停用視訊解碼省電）」、「等比完整／滿版填滿」與**「全螢幕 MV KTV」**按鈕；進入全螢幕後以 MV 影片為背景，疊加相框 KTV 同款同步／逐字歌詞（與相框 KTV 共用「設定 → 內容 → 歌詞」內的**中文歌詞簡轉繁**開關，預設開啟）、歌詞開關、歌詞更換、歌詞微調（`±50ms`）、原唱／伴奏人聲消除、480p–1080p 畫質快速切換、底部可拖曳進度條（含即時歌詞預覽），播放中閒置 5 秒自動隱藏控制列，切到純音訊歌曲時自動改以專輯封面為背景。開啟此設定時，App 內搜尋與首頁不受「隱藏帶影片的音樂」限制；離線或視訊串流失敗時自動無縫退回純音訊，已下載歌曲仍可正常播放。Android TV 僅在相框 KTV 切換至 MV 播放模式時啟用視訊，其餘頁面與 Android Auto 投射維持純音訊。
 
-- **品牌與版本**：`MusicCabin` 名稱搭配黑色音樂車 Logo，統一用於啟動器、關於頁、通知與商店素材。FOSS（`com.jajafu.musiccabin`）與 GMS（`com.jajafu.musiccabin.gms`）可同時安裝、資料各自獨立；FOSS 在 App 內從 GitHub Releases 更新，GMS 手動更新。
+- **品牌與版本**：`MusicCabin` 名稱搭配黑色音樂車 Logo，統一用於啟動器、關於頁、通知與商店素材。FOSS（`com.jajafu.musiccabin`）與 GMS（`com.jajafu.musiccabin.gms`）可同時安裝、資料各自獨立；FOSS 在 App 內從公開 GitHub Releases 更新，GMS 預設手動更新（亦可於建置期透過私有 Secrets 啟用私有 Release 線上更新）。
 
 ## 核心音樂功能
 
@@ -88,9 +88,9 @@ MusicCabin 是 [Metrolist](https://github.com/MetrolistGroup/Metrolist) 的 Andr
 
 本機可用 `./gradlew :app:assembleGmsRelease` 建置能與 FOSS 並存的 GMS Release；其啟動器名稱為「MusicCabin GMS」。
 
-GitHub Actions workflow 均為手動執行。發版 workflow 只會建置 FOSS Release APK，並將 `MusicCabin-v<version>-car.apk` 發布到本專案的 GitHub Releases。Release notes 使用 `changelog.md` 的對應版本內容。
+GitHub Actions workflow 均為手動執行。發版 workflow 會建置 FOSS Release APK 並將 `MusicCabin-v<version>-car.apk` 發布到本專案的公開 GitHub Releases，亦可依需求勾選同時建置以獨立私人金鑰簽署的 GMS Release APK（`MusicCabin-v<version>-car-gms.apk`）並直接發布至由 GitHub Secrets 指定的私有 Release 儲存庫。Release notes 使用 `changelog.md` 的對應版本內容。
 
-只有 FOSS 建置啟用 App 內更新器，會檢查[本專案的 Releases](https://github.com/jajafu/MusicCabin/releases)，在 App 內直接下載符合版本的 APK（顯示進度）並開啟系統安裝器；Android 仍會要求使用者核准安裝。僅 FOSS 建置為此流程宣告 `REQUEST_INSTALL_PACKAGES` 權限，其他 variant 不會。自用 GMS 建置一律手動更新。
+FOSS 建置預設啟用 App 內更新器，會檢查[本專案的 Releases](https://github.com/jajafu/MusicCabin/releases)，在 App 內直接下載符合版本的 APK（顯示進度）並開啟系統安裝器（Android 仍會要求使用者核准安裝）。GMS 建置僅於建置期透過 `GMS_UPDATER_API_BASE`（與可選的 `GMS_UPDATER_TOKEN`）注入私有更新端點時啟用 App 內更新器，公開原始碼不保留任何私有網址；未設定時則維持手動更新。FOSS 與 GMS 為此流程宣告 `REQUEST_INSTALL_PACKAGES` 權限，IzzyOnDroid 建置則不宣告。
 
 FOSS 使用 `com.jajafu.musiccabin`，GMS 改用 `com.jajafu.musiccabin.gms`（Debug 分別附加 `.debug`／`.gms.debug`），兩個 Release 版可同時安裝，設定、登入、下載、資料庫與權限完全分開。舊套件識別碼的 GMS 安裝不會原地升級或自動移轉資料；請以新套件識別碼及實際簽章 SHA-1 另建 Android OAuth client 後再連接 Drive。資料庫結構維持不變；後續只要同一 variant 沿用相同套件識別碼與簽章金鑰，即可直接覆蓋更新。
 

@@ -4,6 +4,22 @@
 
 This file records project-specific features, fixes, and build changes in `MusicCabin` from `13.6.0` onward. Upstream Metrolist synchronization changes are not repeated here.
 
+## 13.8.33
+
+### 中文
+
+- 為 **GMS 版**加入可選的**私有 GitHub Release App 內線上更新**支援（公開原始碼不保留任何私有網址或憑證）：
+  - 在 `app/build.gradle.kts` 透過建置環境變數／GitHub Secrets（`GMS_UPDATER_API_BASE`、`GMS_UPDATER_TOKEN`）於建置期注入 `BuildConfig`；未設定時 GMS 更新器自動維持關閉，不影響一般自行編譯使用。
+  - 更新 `Updater` 支援私有 GitHub Releases API 驗證標頭、辨識 `MusicCabin-v*-car-gms.apk` 資產，並以 GitHub API asset 端點下載私有資產且於重導向至檔案主機時自動剝除 `Authorization` 標頭；於 `app/src/gms/AndroidManifest.xml` 補上 `REQUEST_INSTALL_PACKAGES` 權限供 GMS 覆蓋安裝。
+  - 擴充 `.github/workflows/build-debug.yml` 手動發版選項，可分別勾選發佈公開 FOSS Release 與私有 GMS Release（支援自訂 `GMS_RELEASE_*` 金鑰或自動沿用現有 `RELEASE_*` 發佈金鑰，GMS APK 直接發佈至私有 Repo，不留公開 Actions Artifact）；版本 code 359，無資料庫 schema 變更。
+
+### English
+
+- Added optional **private GitHub Release in-app updates** for **GMS builds** without storing any private URLs or credentials in the public source tree:
+  - `app/build.gradle.kts` injects `UPDATER_API_BASE` and `UPDATER_TOKEN` into `BuildConfig` from build-time environment variables / GitHub Secrets (`GMS_UPDATER_API_BASE`, `GMS_UPDATER_TOKEN`), enabling `UPDATER_AVAILABLE` on GMS only when configured.
+  - Updated `Updater` to send authenticated GitHub API headers when a token is configured, recognize `MusicCabin-v*-car-gms.apk` assets, fetch private release assets through GitHub's API asset endpoint, strip `Authorization` on storage redirects while preserving `Range` resume, and declared `REQUEST_INSTALL_PACKAGES` in `app/src/gms/AndroidManifest.xml`.
+  - Extended `.github/workflows/build-debug.yml` with `workflow_dispatch` toggles to publish the public FOSS release and/or build and publish the GMS release directly to a private repository (supporting optional `GMS_RELEASE_*` keystore overrides or falling back to existing `RELEASE_*` secrets, without uploading a public Actions artifact); version code 359, no database schema change.
+
 ## 13.8.32
 
 ### 中文

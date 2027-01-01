@@ -42,7 +42,7 @@ $env:KEY_PASSWORD="..."
 
 用 `keytool -list -v` 讀出私人 keystore 的 SHA-1，到 Cloud `Credentials` 新增一條 Android OAuth client（package `com.jajafu.musiccabin.gms`＋私人 SHA-1）。不要把共用 repo debug key 綁進私人專案，否則別人編 debug 也能用你的專案額度。
 
-GMS Release（`com.jajafu.musiccabin.gms`）與 GMS Debug（`com.jajafu.musiccabin.gms.debug`）都不會與公開 Foss（`com.jajafu.musiccabin`）衝突，可並存。自用 GMS 沒有 App 內更新器，更新一律手動安裝 APK。
+GMS Release（`com.jajafu.musiccabin.gms`）與 GMS Debug（`com.jajafu.musiccabin.gms.debug`）都不會與公開 Foss（`com.jajafu.musiccabin`）衝突，可並存。一般本機自行編譯的 GMS 預設停用 App 內更新器；若於建置期透過環境變數（或 GitHub Secrets / `local.properties`）注入 `GMS_UPDATER_API_BASE` 與私有 Repo 只讀 Token `GMS_UPDATER_TOKEN`，則會自動啟用 GMS 私有 GitHub Release 線上更新（詳見 [`docs/release.md`](release.md)）。
 
 ## 4. 編譯
 

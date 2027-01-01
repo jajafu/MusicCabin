@@ -13,7 +13,10 @@ import androidx.core.net.toUri
 import com.metrolist.music.BuildConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -55,8 +58,60 @@ object Updater {
     private const val CHECK_INTERVAL_MILLIS = 2 * 60 * 60 * 1000L // 2 hours
     private const val STAGED_APK_PREFIX = "MusicCabin-"
     private const val MAX_REDIRECTS = 5
-    const val GITHUB_RELEASES_URL = "https://github.com/jajafu/MusicCabin/releases"
-    private const val GITHUB_API_BASE = "https://api.github.com/repos/jajafu/MusicCabin"
+    private const val DEFAULT_GITHUB_RELEASES_URL = "https://github.com/jajafu/MusicCabin/releases"
+    private const val GITHUB_API_REPOS_PREFIX = "https://api.github.com/repos/"
+
+    val GITHUB_RELEASES_URL: String
+        get() = deriveReleasesWebUrl(BuildConfig.UPDATER_API_BASE) ?: DEFAULT_GITHUB_RELEASES_URL
+
+    private val githubApiBase: String
+        get() = BuildConfig.UPDATER_API_BASE.trim().trimEnd('/')
+
+    private val githubApiToken: String
+        get() = BuildConfig.UPDATER_TOKEN.trim()
+
+    internal fun deriveReleasesWebUrl(apiBase: String): String? {
+        val normalized = apiBase.trim().trimEnd('/')
+        if (!normalized.startsWith(GITHUB_API_REPOS_PREFIX)) return null
+        val repoPath = normalized.removePrefix(GITHUB_API_REPOS_PREFIX).trim('/')
+        if (repoPath.count { it == '/' } != 1) return null
+        return "https://github.com/$repoPath/releases"
+    }
+
+    internal fun shouldAttachAuthHeader(
+        requestUrl: String,
+        apiBase: String = githubApiBase,
+        token: String = githubApiToken,
+    ): Boolean {
+        if (token.isBlank() || apiBase.isBlank()) return false
+        return runCatching {
+            val target = URL(requestUrl)
+            val api = URL(apiBase)
+            target.protocol.equals("https", ignoreCase = true) &&
+                target.host.equals(api.host, ignoreCase = true) &&
+                target.port == api.port
+        }.getOrDefault(false)
+    }
+
+    private suspend fun fetchGitHubApi(path: String): String {
+        val base = githubApiBase
+        if (base.isEmpty()) {
+            throw IllegalStateException("Updater API base is not configured")
+        }
+        val token = githubApiToken
+        val response = client.get("$base$path") {
+            header(HttpHeaders.Accept, "application/vnd.github+json")
+            header(HttpHeaders.UserAgent, "MusicCabin-Updater")
+            header("X-GitHub-Api-Version", "2022-11-28")
+            if (token.isNotEmpty()) {
+                header(HttpHeaders.Authorization, "Bearer $token")
+            }
+        }
+        if (!response.status.isSuccess()) {
+            throw IOException("GitHub API error: HTTP ${response.status.value}")
+        }
+        return response.bodyAsText()
+    }
 
     private fun versionParts(version: String): List<Int> {
         return Regex("\\d+")
@@ -105,7 +160,10 @@ object Updater {
     /**
      * Parse release assets from GitHub API response
      */
-    internal fun parseAssets(assetsArray: JSONArray): List<ReleaseAsset> {
+    internal fun parseAssets(
+        assetsArray: JSONArray,
+        useAuthenticatedApiUrl: Boolean = githubApiToken.isNotEmpty(),
+    ): List<ReleaseAsset> {
         val assets = mutableListOf<ReleaseAsset>()
         
         for (i in 0 until assetsArray.length()) {
@@ -115,11 +173,19 @@ object Updater {
             // Skip non-APK files
             if (!name.endsWith(".apk")) continue
             
-            val downloadUrl = asset.getString("browser_download_url")
+            // Private GitHub release assets require the API asset endpoint with
+            // Accept: application/octet-stream and Bearer auth instead of browser_download_url.
+            val downloadUrl = if (useAuthenticatedApiUrl) {
+                asset.optString("url").takeIf { it.isNotBlank() }
+                    ?: asset.getString("browser_download_url")
+            } else {
+                asset.getString("browser_download_url")
+            }
             val size = asset.getLong("size")
             
             // Parse architecture and variant from filename
             val (arch, variant) = when {
+                name.startsWith("MusicCabin-v") && name.endsWith("-car-gms.apk") -> "universal" to "gms"
                 name.startsWith("MusicCabin-v") && name.endsWith("-car.apk") -> "universal" to "foss"
                 // Older published APKs remain available after the repository rename.
                 name == "Metrolist.apk" -> "universal" to "foss"
@@ -155,8 +221,7 @@ object Updater {
                     return@runCatching cachedReleaseInfo!!
                 }
                 
-                val response = client.get("$GITHUB_API_BASE/releases/latest")
-                    .bodyAsText()
+                val response = fetchGitHubApi("/releases/latest")
                 val json = JSONObject(response)
                 
                 val releaseInfo = ReleaseInfo(
@@ -188,8 +253,7 @@ object Updater {
                 var hasMore = true
                 
                 while (hasMore && page <= 10) { // Limit to 10 pages
-                    val response = client.get("$GITHUB_API_BASE/releases?page=$page&per_page=30")
-                        .bodyAsText()
+                    val response = fetchGitHubApi("/releases?page=$page&per_page=30")
                     val json = JSONArray(response)
                     
                     if (json.length() == 0) {
@@ -451,15 +515,21 @@ object Updater {
     }
 
     private fun openDownloadConnection(url: String, existing: Long): HttpURLConnection {
-        // Follow redirects manually so the Range header survives GitHub's
-        // release redirect (github.com -> objects.githubusercontent.com).
+        // Follow redirects manually so Range survives redirects and Bearer auth is
+        // sent only to the GitHub API host, never forwarded to redirected storage hosts.
+        val sendAuth = shouldAttachAuthHeader(url)
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = false
             connectTimeout = 30_000
             readTimeout = 30_000
             setRequestProperty("Accept", "application/octet-stream")
             setRequestProperty("User-Agent", "MusicCabin-Updater")
-            if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
+            if (sendAuth) {
+                setRequestProperty("Authorization", "Bearer $githubApiToken")
+                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            } else if (existing > 0) {
+                setRequestProperty("Range", "bytes=$existing-")
+            }
         }
         connection.connect()
         return connection
